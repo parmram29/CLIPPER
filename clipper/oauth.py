@@ -1,4 +1,4 @@
-"""Signing in with Google, so CLIPPER can read videos from a person's Google Drive.
+"""Signing in with Google, so CLIPPER can read videos from a person's Google Drive and publish clips to their YouTube channel.
 
 Not part of upstream. This is OAuth 2.0's authorization-code flow with PKCE, the arrangement Google documents for apps that run on
 the person's own computer ("Desktop app" clients, using a redirect to 127.0.0.1):
@@ -10,10 +10,16 @@ the person's own computer ("Desktop app" clients, using a redirect to 127.0.0.1)
    that was just made here, and works once: a page that tricks the browser into visiting that address cannot connect an account.
 3. CLIPPER swaps the code (with the verifier, which proves it is the program that started the sign-in) for an access token (about an
    hour) and a refresh token (long-lived). They are kept in ``.clipper/google_token.json``, readable only by the person, and the file is
-   ignored by git. CLIPPER asks only for ``drive.readonly``: it can read and download files, never change or delete them.
+   ignored by git.
 
-``Logins`` is the part both ways of signing in share (the app's own web server, and ``clipper drive login`` which listens for the
-redirect itself). Everything is plain functions over small objects, so it is tested against a stand-in Google on this computer.
+Two things can be connected, and each is a ``Service`` with ONE permission and its own saved sign-in, so either can be removed without
+touching the other: Google Drive asks only for ``drive.readonly`` (read and download files, never change or delete them), and YouTube
+asks only for ``youtube.upload``. Google words that second one "Manage your YouTube videos" on its consent page; CLIPPER only ever
+calls the upload method with it (a test checks that no other YouTube call is made).
+
+``Logins`` is the part both ways of signing in share (the app's own web server, and ``clipper drive login`` / ``clipper youtube login``
+which listen for the redirect themselves). Everything is plain functions over small objects, so it is tested against a stand-in Google
+on this computer.
 """
 
 from __future__ import annotations
@@ -42,19 +48,64 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 ABOUT_URL = "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)"
 DRIVE_READONLY = "https://www.googleapis.com/auth/drive.readonly"
-SCOPES = (DRIVE_READONLY,)
+YOUTUBE_UPLOAD = "https://www.googleapis.com/auth/youtube.upload"
 CALLBACK_PATH = "/oauth/google/callback"
-TOKEN_FILE = "google_token.json"
 PENDING_SECONDS = 600  # a sign-in that is not finished in ten minutes is forgotten
 MAX_PENDING = 10
 REFRESH_MARGIN = 120  # an access token this close to running out is replaced before it is used
 LOGIN_TIMEOUT = 300
 
-SETUP_HELP = (
-    "Google Drive isn't set up yet. In the Google Cloud console make an OAuth client of type 'Desktop app', then put its client ID and "
-    "secret in the .env file as CLIPPER_GOOGLE_CLIENT_ID and CLIPPER_GOOGLE_CLIENT_SECRET (the README has the steps)."
+
+@dataclass(frozen=True)
+class Service:
+    """One thing CLIPPER can be allowed to do with a Google account: one permission, one saved sign-in, its own words for the person."""
+
+    key: str
+    label: str  # "Google Drive"
+    scope: str  # the one permission it asks for
+    token_file: str  # inside the data folder, so connecting one never replaces the other
+    login_command: str  # what to run to connect it without the app
+    permission: str  # finishes "allow CLIPPER to ...", for the messages
+    asks: str  # said just before the browser opens
+    ready: str  # shown in the browser when the sign-in has worked
+    shows_email: bool  # whether this permission alone is enough to look up which account it is
+
+
+DRIVE = Service(
+    key="drive",
+    label="Google Drive",
+    scope=DRIVE_READONLY,
+    token_file="google_token.json",
+    login_command="clipper drive login",
+    permission="see your Drive files",
+    asks="Opening your browser so you can sign in to Google and allow CLIPPER to see your Drive videos...",
+    ready="CLIPPER can now see your Drive videos",
+    shows_email=True,
 )
-NOT_CONNECTED = "Google Drive isn't connected. Connect it first: `clipper drive login`, or the Connect button in the app."
+YOUTUBE = Service(
+    key="youtube",
+    label="YouTube",
+    scope=YOUTUBE_UPLOAD,
+    token_file="youtube_token.json",
+    login_command="clipper youtube login",
+    permission="upload videos to your YouTube channel",
+    asks="Opening your browser so you can sign in to Google and allow CLIPPER to upload videos to your YouTube channel...",
+    ready="CLIPPER can now upload clips to your YouTube channel when you tell it to",
+    shows_email=False,  # the upload permission cannot read the account's details, and CLIPPER does not ask for more than it needs
+)
+SERVICES = (DRIVE, YOUTUBE)
+TOKEN_FILE = DRIVE.token_file
+
+
+def setup_help(service: Service = DRIVE) -> str:
+    return (
+        f"{service.label} isn't set up yet. In the Google Cloud console make an OAuth client of type 'Desktop app', then put its client ID and "
+        "secret in the .env file as CLIPPER_GOOGLE_CLIENT_ID and CLIPPER_GOOGLE_CLIENT_SECRET (the README has the steps)."
+    )
+
+
+def not_connected(service: Service = DRIVE) -> str:
+    return f"{service.label} isn't connected. Connect it first: `{service.login_command}`, or the Connect button in the app."
 
 
 class GoogleAuthError(RuntimeError):
@@ -85,11 +136,12 @@ class Client:
     client_secret: str
 
 
-def load_client(env: Mapping[str, str] | None = None) -> Client:
+def load_client(env: Mapping[str, str] | None = None, service: Service = DRIVE) -> Client:
+    """The one OAuth client both services share (one Google Cloud project, one client ID and secret in ``.env``)."""
     env = os.environ if env is None else env
     client_id, secret = _clean(env.get("CLIPPER_GOOGLE_CLIENT_ID")), _clean(env.get("CLIPPER_GOOGLE_CLIENT_SECRET"))
     if not client_id or not secret:
-        raise GoogleAuthError(SETUP_HELP)
+        raise GoogleAuthError(setup_help(service))
     if not client_id.endswith(".apps.googleusercontent.com"):
         raise GoogleAuthError(
             "CLIPPER_GOOGLE_CLIENT_ID should end with .apps.googleusercontent.com. Copy it again from Credentials in the Google Cloud console."
@@ -121,11 +173,11 @@ class Tokens:
     email: str = ""
 
 
-def default_store_path(env: Mapping[str, str] | None = None) -> Path:
+def default_store_path(env: Mapping[str, str] | None = None, service: Service = DRIVE) -> Path:
     """Beside the project's ``.env``: ``$CLIPPER_DATA_DIR`` if set, else ``.clipper`` in the folder CLIPPER runs from."""
     env = os.environ if env is None else env
     folder = Path(_clean(env.get("CLIPPER_DATA_DIR")) or ".clipper").expanduser()
-    return folder / TOKEN_FILE
+    return folder / service.token_file
 
 
 class TokenStore:
@@ -169,29 +221,31 @@ class TokenStore:
 
 # --- talking to Google ------------------------------------------------------------------------------------------------------------------
 
-_REASONS = {
-    "access_denied": "You didn't allow CLIPPER to see your Drive files, so nothing was connected.",
-    "invalid_client": "Google doesn't recognise CLIPPER_GOOGLE_CLIENT_ID and CLIPPER_GOOGLE_CLIENT_SECRET. Copy them again from Credentials in the Google Cloud console.",
-    "redirect_uri_mismatch": "Google refused CLIPPER's return address. Make the OAuth client in the Google Cloud console as type 'Desktop app', not 'Web application'.",
-    "invalid_grant": "Google no longer accepts CLIPPER's sign-in (the permission was removed, or it expired). Connect again.",
-    "invalid_scope": "Google refused the Drive permission CLIPPER asked for.",
-    "org_internal": "Your Google Cloud project only allows accounts inside its organisation. Add this account as a test user, or make the app External.",
-}
+def _reasons(service: Service) -> dict[str, str]:
+    return {
+        "access_denied": f"You didn't allow CLIPPER to {service.permission}, so nothing was connected.",
+        "invalid_client": "Google doesn't recognise CLIPPER_GOOGLE_CLIENT_ID and CLIPPER_GOOGLE_CLIENT_SECRET. Copy them again from Credentials in the Google Cloud console.",
+        "redirect_uri_mismatch": "Google refused CLIPPER's return address. Make the OAuth client in the Google Cloud console as type 'Desktop app', not 'Web application'.",
+        "invalid_grant": "Google no longer accepts CLIPPER's sign-in (the permission was removed, or it expired). Connect again.",
+        "invalid_scope": f"Google refused the permission CLIPPER asked for to {service.permission}.",
+        "org_internal": "Your Google Cloud project only allows accounts inside its organisation. Add this account as a test user, or make the app External.",
+    }
 
 
-def _explain(exc: GoogleHTTPError) -> GoogleAuthError:
-    if exc.reason in _REASONS:
-        return GoogleAuthError(_REASONS[exc.reason], signed_out=exc.reason == "invalid_grant")
+def _explain(exc: GoogleHTTPError, service: Service = DRIVE) -> GoogleAuthError:
+    reasons = _reasons(service)
+    if exc.reason in reasons:
+        return GoogleAuthError(reasons[exc.reason], signed_out=exc.reason == "invalid_grant")
     return GoogleAuthError(f"Google refused the sign-in: {str(exc)[:200]}")
 
 
-def _post(url: str, data: Mapping[str, str]) -> dict[str, Any]:
+def _post(url: str, data: Mapping[str, str], service: Service = DRIVE) -> dict[str, Any]:
     try:
         return google_http.request_json(url, data=data)
     except GoogleHTTPError as exc:
         if exc.status is None:  # could not reach Google at all: the message already says so
             raise GoogleAuthError(str(exc)) from None
-        raise _explain(exc) from None
+        raise _explain(exc, service) from None
 
 
 def _email_of(access_token: str) -> str:
@@ -216,10 +270,17 @@ class _Pending:
 class Logins:
     """Sign-ins that have started and not finished. Each has its own one-time ``state`` and PKCE verifier."""
 
-    def __init__(self, client: Client, store: TokenStore, clock: Callable[[], float] = time.time):
-        self.client, self.store, self.clock = client, store, clock
+    def __init__(self, client: Client, store: TokenStore, clock: Callable[[], float] = time.time, *, service: Service = DRIVE):
+        self.client, self.store, self.clock, self.service = client, store, clock, service
         self._pending: dict[str, _Pending] = {}
         self._lock = threading.Lock()
+
+    def owns(self, state: str) -> bool:
+        """Whether a sign-in with this ``state`` is waiting here. Looking does not use it up: the app has one of these for each
+        service, and the single return address needs to know which one a redirect belongs to."""
+        with self._lock:
+            pending = self._pending.get(state) if state else None
+        return pending is not None and self.clock() - pending.created <= PENDING_SECONDS
 
     def begin(self, redirect_uri: str) -> str:
         """The address to send the browser to. ``redirect_uri`` must be on this computer's loopback address (RFC 8252, section 7.3)."""
@@ -244,7 +305,7 @@ class Logins:
                 "client_id": self.client.client_id,
                 "redirect_uri": redirect_uri,
                 "response_type": "code",
-                "scope": " ".join(SCOPES),
+                "scope": self.service.scope,
                 "state": state,
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
@@ -262,7 +323,7 @@ class Logins:
             raise UnknownState("That sign-in link isn't valid any more (it was already used, or it took too long). Start connecting again.")
         error = str(query.get("error") or "")
         if error:
-            raise GoogleAuthError(_REASONS.get(error, f"Google did not connect the account ({error[:60]})."))
+            raise GoogleAuthError(_reasons(self.service).get(error, f"Google did not connect the account ({error[:60]})."))
         code = str(query.get("code") or "")
         if not code:
             raise GoogleAuthError("Google sent nothing to sign in with. Start connecting again.")
@@ -276,33 +337,35 @@ class Logins:
                 "grant_type": "authorization_code",
                 "code_verifier": pending.verifier,
             },
+            self.service,
         )
         access, refresh = str(reply.get("access_token") or ""), str(reply.get("refresh_token") or "")
         granted = str(reply.get("scope") or "")
         if not access:
             raise GoogleAuthError("Google did not hand over a sign-in. Start connecting again.")
-        if DRIVE_READONLY not in granted.split():
-            raise GoogleAuthError("CLIPPER needs the permission to see your Drive files, and its box was not ticked. Connect again and leave it ticked.")
+        if self.service.scope not in granted.split():
+            raise GoogleAuthError(f"CLIPPER needs the permission to {self.service.permission}, and its box was not ticked. Connect again and leave it ticked.")
         if not refresh:
             raise GoogleAuthError(
                 "Google did not give CLIPPER a long-lasting sign-in. Remove CLIPPER from the apps connected to your Google account, then connect again."
             )
-        tokens = Tokens(access, refresh, self.clock() + float(reply.get("expires_in") or 3600), granted, self.client.client_id, _email_of(access))
+        email = _email_of(access) if self.service.shows_email else ""
+        tokens = Tokens(access, refresh, self.clock() + float(reply.get("expires_in") or 3600), granted, self.client.client_id, email)
         self.store.save(tokens)
         return tokens
 
 
 class GoogleSession:
-    """A valid access token for Drive, replaced when it is about to run out."""
+    """A valid access token for one service (Drive or YouTube), replaced when it is about to run out."""
 
-    def __init__(self, client: Client, store: TokenStore, clock: Callable[[], float] = time.time):
-        self.client, self.store, self.clock = client, store, clock
+    def __init__(self, client: Client, store: TokenStore, clock: Callable[[], float] = time.time, *, service: Service = DRIVE):
+        self.client, self.store, self.clock, self.service = client, store, clock, service
         self._lock = threading.Lock()
 
     def _saved(self) -> Tokens:
         tokens = self.store.load()
         if tokens is None or tokens.client_id != self.client.client_id:
-            raise GoogleAuthError(NOT_CONNECTED, signed_out=True)
+            raise GoogleAuthError(not_connected(self.service), signed_out=True)
         return tokens
 
     def token(self) -> str:
@@ -322,6 +385,7 @@ class GoogleSession:
             reply = _post(
                 TOKEN_URL,
                 {"client_id": self.client.client_id, "client_secret": self.client.client_secret, "refresh_token": tokens.refresh_token, "grant_type": "refresh_token"},
+                self.service,
             )
         except GoogleAuthError as exc:
             if exc.signed_out:
@@ -337,11 +401,11 @@ class GoogleSession:
         return access
 
 
-def disconnect(store: TokenStore) -> str:
+def disconnect(store: TokenStore, service: Service = DRIVE) -> str:
     """Tell Google to forget the permission, then forget it here. Returns what to tell the person."""
     tokens = store.load()
     if tokens is None:
-        return "Google Drive was not connected."
+        return f"{service.label} was not connected."
     try:
         google_http.request_json(REVOKE_URL, data={"token": tokens.refresh_token or tokens.access_token})
         told_google = True
@@ -350,24 +414,24 @@ def disconnect(store: TokenStore) -> str:
         told_google = exc.status is not None and exc.status < 500
     store.clear()
     if told_google:
-        return "Google Drive is disconnected, and Google has been told to forget the permission."
+        return f"{service.label} is disconnected, and Google has been told to forget the permission."
     return (
-        "Google Drive is disconnected here, but Google could not be reached to take the permission back. Remove CLIPPER from the apps "
+        f"{service.label} is disconnected here, but Google could not be reached to take the permission back. Remove CLIPPER from the apps "
         "connected to your Google account to be sure."
     )
 
 
-def status(store: TokenStore, env: Mapping[str, str] | None = None) -> dict[str, Any]:
+def status(store: TokenStore, env: Mapping[str, str] | None = None, service: Service = DRIVE) -> dict[str, Any]:
     """For the setup check and the app. Reads files and settings only: it never calls Google."""
     try:
-        client = load_client(env)
+        client = load_client(env, service)
     except GoogleAuthError as exc:
         return {"configured": False, "connected": False, "email": "", "message": str(exc)}
     tokens = store.load()
     if tokens is None or tokens.client_id != client.client_id:
-        return {"configured": True, "connected": False, "email": "", "message": "Google Drive is set up but not connected yet."}
+        return {"configured": True, "connected": False, "email": "", "message": f"{service.label} is set up but not connected yet."}
     who = f" as {tokens.email}" if tokens.email else ""
-    return {"configured": True, "connected": True, "email": tokens.email, "message": f"Google Drive is connected{who}."}
+    return {"configured": True, "connected": True, "email": tokens.email, "message": f"{service.label} is connected{who}."}
 
 
 # --- signing in from the command line --------------------------------------------------------------------------------------------
@@ -410,7 +474,7 @@ def login_in_browser(
                 outcome["error"] = exc
                 self._send(400, "Not connected", str(exc))
             else:
-                self._send(200, "Google Drive is connected", "You can close this tab and go back to CLIPPER.")
+                self._send(200, f"{logins.service.label} is connected", "You can close this tab and go back to CLIPPER.")
             finished.set()
 
         def _send(self, status: int, title: str, message: str) -> None:
@@ -433,7 +497,7 @@ def login_in_browser(
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         address = logins.begin(f"http://127.0.0.1:{server.server_port}{CALLBACK_PATH}")
-        log("Opening your browser so you can sign in to Google and allow CLIPPER to see your Drive videos...")
+        log(logins.service.asks)
         if not open_url(address):
             log("If it did not open, paste this address into your browser:\n" + address)
         if not finished.wait(timeout):

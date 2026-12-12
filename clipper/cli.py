@@ -2,6 +2,7 @@
 
     clipper doctor [--check-ai]
     clipper drive login|ls|get|status|logout   connect Google Drive and download your videos from it
+    clipper youtube login|status|logout|preview|upload   publish a finished clip to your YouTube channel as a Short (private unless you say)
     clipper find LINK_OR_FILE [--clips N] [--profile viral|podcast] [--direction TEXT] ...
     clipper process SESSION_DIR [--pick 1,3-4 | --top N] [--reframe ...] [--export] ...
     clipper run LINK_OR_FILE [--clips N] [--top N] ...      (a YouTube link, or a video file such as a stream recording)
@@ -1052,6 +1053,76 @@ def _cmd_drive(args: argparse.Namespace) -> int:
     return 0
 
 
+def _show_shorts_post(post: Any) -> None:
+    print(f"Title:       {post.title}")
+    if post.description:
+        print("Description:")
+        for line in post.description.splitlines():
+            print(f"  {line}" if line else "")
+    if post.tags:
+        print(f"Tags:        {', '.join(post.tags)}")
+
+
+def _cmd_youtube(args: argparse.Namespace) -> int:
+    """Connect YouTube and publish one finished clip as a Short. This is the only place that builds the uploader: nothing is posted unless
+    this command is run for that clip, and it is private unless the person says otherwise and confirms it."""
+    from . import oauth, youtube as yt
+
+    service = oauth.YOUTUBE
+    store = oauth.TokenStore(oauth.default_store_path(service=service))
+    action = args.youtube_action
+    if action == "status":
+        print(oauth.status(store, service=service)["message"])
+        return 0
+    if action == "logout":
+        print(oauth.disconnect(store, service))
+        return 0
+    if action == "login":
+        import webbrowser
+
+        client = oauth.load_client(service=service)  # says how to set it up if the client ID and secret are missing
+        oauth.login_in_browser(
+            oauth.Logins(client, store, service=service), open_url=(lambda address: False) if args.no_browser else webbrowser.open, log=_log
+        )
+        print("Connected to YouTube. Publish a clip with:  clipper youtube upload <session folder> --clip 1")
+        return 0
+
+    index = args.clip - 1
+    if index < 0:
+        raise ValueError("--clip counts from 1: the number at the start of the clip's file name.")
+    post = yt.clip_post(args.session_dir, index)
+    if action == "preview":
+        _show_shorts_post(post)
+        print("\nNothing was uploaded. Upload it with:  clipper youtube upload " + f"{shlex.quote(str(args.session_dir))} --clip {args.clip}")
+        return 0
+
+    video = yt.clip_file(args.session_dir, index)
+    if not video.is_file():
+        raise ValueError(f"Clip {args.clip} isn't made yet. Make it with: clipper process {shlex.quote(str(args.session_dir))} --pick {args.clip}")
+    privacy = yt.check_privacy(args.privacy)
+    if privacy == "public" and not args.confirm_public:
+        raise ValueError("Public means anyone can watch it straight away. Add --confirm-public to say that is what you want, or leave --privacy out to upload it as private.")
+    before = yt.load_record(args.session_dir, index)
+    if before and not args.again:
+        raise ValueError(
+            f"Clip {args.clip} was already uploaded ({before['privacy']}): {before['url']}\nAdd --again to upload it a second time."
+        )
+    _show_shorts_post(post)
+    print()
+    session = oauth.GoogleSession(oauth.load_client(service=service), store, service=service)
+    result = yt.Uploader(session).upload(video, post, privacy=privacy, notify=args.notify, log=_log)
+    try:
+        yt.save_record(args.session_dir, index, result)
+    except OSError as exc:  # the video is up; only the note that says so could not be written
+        print(f"(Could not write the note that this clip was uploaded: {exc})", file=sys.stderr)
+    print(f"\nUploaded as {result.privacy}: {result.url}")
+    if result.privacy != privacy:
+        print(f"YouTube made it {result.privacy}, not {privacy}.")
+    if result.privacy != "public":
+        print(f"Check it, and make it public when you are happy with it, in YouTube Studio: {result.studio_url}")
+    return 0
+
+
 def _cmd_export(args: argparse.Namespace) -> int:
     _export(args.session_dir, args.to, args.open)
     return 0
@@ -1229,6 +1300,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     google = oauth.status(oauth.TokenStore(oauth.default_store_path()))
     ok(google["message"] if google["configured"] else "Google Drive: not set up (optional, for clipping videos straight from Drive; the README has the steps)")
+    shorts_link = oauth.status(oauth.TokenStore(oauth.default_store_path(service=oauth.YOUTUBE)), service=oauth.YOUTUBE)
+    ok(shorts_link["message"] if shorts_link["configured"] else "YouTube: not set up (optional, for publishing clips to your channel as Shorts; the README has the steps)")
 
     if args.check_ai and cfg and cfg.is_claude:
         try:
@@ -1522,6 +1595,26 @@ def build_parser() -> argparse.ArgumentParser:
     get.add_argument("file", metavar="LINK_OR_ID", help="a Drive share link, drive:<id>, or the id from `clipper drive ls`")
     get.add_argument("--out", default=DEFAULT_OUT, help=f"output folder; the video goes in its uploads folder (default ./{DEFAULT_OUT})")
     drive.set_defaults(func=_cmd_drive)
+
+    shorts = sub.add_parser("youtube", help="publish finished clips to your own YouTube channel as Shorts (private unless you say otherwise)")
+    shorts_sub = shorts.add_subparsers(dest="youtube_action", required=True)
+    shorts_login = shorts_sub.add_parser("login", help="sign in to Google in your browser and allow CLIPPER to upload videos to your YouTube channel")
+    shorts_login.add_argument("--no-browser", action="store_true", help="print the sign-in address instead of opening the browser")
+    shorts_sub.add_parser("logout", help="disconnect YouTube and have Google forget the permission")
+    shorts_sub.add_parser("status", help="say whether YouTube is set up and connected (no internet needed)")
+    for name, text in (
+        ("preview", "show the title, description and tags that would be sent for a clip, and upload nothing"),
+        ("upload", "upload one finished clip to your channel (private unless you add --privacy)"),
+    ):
+        each = shorts_sub.add_parser(name, help=text)
+        each.add_argument("session_dir")
+        each.add_argument("--clip", type=int, required=True, metavar="N", help="which clip, counting from 1 (the number at the start of its file name)")
+        if name == "upload":
+            each.add_argument("--privacy", choices=("private", "unlisted", "public"), default="private", help="who can watch it (default private: only you)")
+            each.add_argument("--confirm-public", action="store_true", help="needed with --privacy public: it says you mean it")
+            each.add_argument("--notify", action="store_true", help="tell your channel's subscribers about the video (off by default)")
+            each.add_argument("--again", action="store_true", help="upload the clip even though it was uploaded before")
+    shorts.set_defaults(func=_cmd_youtube)
 
     gui = sub.add_parser(
         "gui",

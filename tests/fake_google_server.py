@@ -1,21 +1,33 @@
-"""A stand-in for Google, running on this computer: the sign-in endpoints and the part of the Drive API that CLIPPER uses.
+"""A stand-in for Google, running on this computer: the sign-in endpoints, the part of the Drive API that CLIPPER uses, and the part of
+the YouTube Data API that uploads a video.
 
 It checks what the real service checks that matters here: the PKCE verifier against the challenge from the sign-in address, the client
 secret, the return address, that an authorization code works once, a refresh token that has been revoked, a bearer token that has
-expired (401), and byte ranges. It can also misbehave on request: cut a download off part-way, ignore a range, refuse a query, answer
-with an error, or redirect a download to another host. What is known about the real API comes from Google's published API description
-(see the notes in clipper/drive.py); this is not Google.
+expired (401) or that does not carry the permission the call needs (403), and byte ranges. It can also misbehave on request: cut a
+download off part-way, ignore a range, refuse a query, answer with an error, or redirect a download to another host.
+
+For YouTube it follows the resumable upload as Google's published API description gives it: a POST that starts the upload (the title,
+description and tags are checked against the limits in that description) and answers with the address to send to; pieces sent with PUT and
+a Content-Range, each but the last a whole multiple of 256 KiB; a 308 with a Range header for how much is held (no Range at all when
+nothing is); a "bytes */total" question; a 200 with the video when the last byte is in. A test can make the next piece fail, drop the
+connection before or after the piece arrived, or take only part of it. What is known about the real APIs comes from Google's published
+descriptions (see the notes in clipper/drive.py and clipper/youtube.py); this is not Google.
 """
 
 import base64
 import hashlib
 import json
 import random
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 DRIVE_READONLY = "https://www.googleapis.com/auth/drive.readonly"
+YOUTUBE_UPLOAD = "https://www.googleapis.com/auth/youtube.upload"
+YOUTUBE_START = "/resumable/upload/youtube/v3/videos"  # where an upload is started
+YOUTUBE_PIECES = "/upload/youtube/v3/videos"  # where its pieces go (the address the start hands back)
+PIECE_UNIT = 256 * 1024
 
 
 class FakeFile:
@@ -44,6 +56,26 @@ def drive_error(status, reason, message, api_status=""):
     return status, {"error": {"code": status, "message": message, "errors": [{"reason": reason, "message": message}], "status": api_status}}
 
 
+def check_video_metadata(meta):
+    """The limits from Google's YouTube Data API description, as the real service would refuse them: a ``(status, body)`` error or None."""
+    snippet = meta.get("snippet") if isinstance(meta, dict) else None
+    status = meta.get("status") if isinstance(meta, dict) else None
+    if not isinstance(snippet, dict) or not isinstance(status, dict):
+        return drive_error(400, "invalidVideoMetadata", "Both snippet and status are needed.", "INVALID_ARGUMENT")
+    title, description, tags = snippet.get("title", ""), snippet.get("description", ""), snippet.get("tags", [])
+    if not title or len(title) > 100 or "<" in title or ">" in title:
+        return drive_error(400, "invalidTitle", "The request metadata specifies an invalid or empty video title.", "INVALID_ARGUMENT")
+    if len(description) > 5000 or "<" in description or ">" in description:
+        return drive_error(400, "invalidDescription", "The request metadata specifies an invalid video description.", "INVALID_ARGUMENT")
+    # a tag with a space counts as wrapped in quotation marks (two more), and each separator between tags counts one
+    counted = sum(len(t) + (2 if " " in t else 0) for t in tags) + max(len(tags) - 1, 0)
+    if not isinstance(tags, list) or counted > 500 or any(len(t) > 100 for t in tags):
+        return drive_error(400, "invalidTags", "The request metadata specifies invalid video keywords.", "INVALID_ARGUMENT")
+    if status.get("privacyStatus") not in ("private", "unlisted", "public"):
+        return drive_error(400, "invalidVideoMetadata", "privacyStatus has to be sent, and be private, unlisted or public.", "INVALID_ARGUMENT")
+    return None
+
+
 class _Handler(BaseHTTPRequestHandler):
     server_version = "FakeGoogle"
 
@@ -70,10 +102,14 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _bearer_ok(self, entry):
+    def _bearer_ok(self, entry, scope=None):
+        """The token is current (else 401) and, when a call needs one, carries that permission (else 403, as with Google)."""
         token = entry["headers"].get("authorization", "")
         if token.startswith("Bearer ") and token[7:] in self.server.valid_access:
-            return True
+            if scope is None or scope in self.server.access_scopes.get(token[7:], DRIVE_READONLY).split():
+                return True
+            self._send(*drive_error(403, "insufficientPermissions", "Request had insufficient authentication scopes.", "PERMISSION_DENIED"))
+            return False
         self._send(*drive_error(401, "authError", "Invalid Credentials", "UNAUTHENTICATED"))
         return False
 
@@ -86,7 +122,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length", 0))
-        form = {k: v[0] for k, v in parse_qs(self.rfile.read(length).decode()).items()}
+        raw = self.rfile.read(length)
+        if urlparse(self.path).path == YOUTUBE_START:
+            return self._youtube_start(self._record(raw.decode("utf-8", "replace")), raw)
+        form = {k: v[0] for k, v in parse_qs(raw.decode()).items()}
         entry = self._record(form)
         s = self.server
         if entry["path"] == "/revoke":
@@ -111,17 +150,104 @@ class _Handler(BaseHTTPRequestHandler):
             challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
             if challenge != issued["challenge"] or form.get("redirect_uri") != issued["redirect_uri"]:
                 return self._send(400, {"error": "invalid_grant", "error_description": "Bad Request"})
-            access = s.new_access_token()
-            reply = {"access_token": access, "expires_in": 3599, "scope": s.granted_scope or DRIVE_READONLY, "token_type": "Bearer"}
+            scope = s.granted_scope or issued["scope"]
+            access = s.new_access_token(scope)
+            reply = {"access_token": access, "expires_in": 3599, "scope": scope, "token_type": "Bearer"}
             if not s.omit_refresh:
                 reply["refresh_token"] = "refresh-" + access
                 s.refresh_tokens.add(reply["refresh_token"])
+                s.refresh_scopes[reply["refresh_token"]] = scope
             return self._send(200, reply)
         if grant == "refresh_token":
             if form.get("refresh_token") not in s.refresh_tokens:
                 return self._send(400, {"error": "invalid_grant", "error_description": "Token has been expired or revoked."})
-            return self._send(200, {"access_token": s.new_access_token(), "expires_in": 3599, "scope": s.granted_scope or DRIVE_READONLY, "token_type": "Bearer"})
+            scope = s.granted_scope or s.refresh_scopes.get(form.get("refresh_token"), DRIVE_READONLY)
+            return self._send(200, {"access_token": s.new_access_token(scope), "expires_in": 3599, "scope": scope, "token_type": "Bearer"})
         return self._send(400, {"error": "unsupported_grant_type"})
+
+    # -- the YouTube upload ---------------------------------------------------------------------------------------------------------
+
+    def _youtube_start(self, entry, raw):
+        """``videos.insert`` with ``uploadType=resumable``: check the details and hand back where the pieces go."""
+        s = self.server
+        forced = self._queued("start")
+        if forced:
+            return self._send(*forced)
+        if not self._bearer_ok(entry, YOUTUBE_UPLOAD):
+            return
+        query, headers = entry["query"], entry["headers"]
+        parts = (query.get("part") or [""])[0].split(",")
+        if query.get("uploadType") != ["resumable"] or "snippet" not in parts or "status" not in parts:
+            return self._send(*drive_error(400, "badRequest", "uploadType=resumable and part=snippet,status are needed.", "INVALID_ARGUMENT"))
+        if not headers.get("content-type", "").startswith("application/json") or not headers.get("x-upload-content-type", "").startswith("video/"):
+            return self._send(*drive_error(400, "badRequest", "Wrong Content-Type.", "INVALID_ARGUMENT"))
+        try:
+            total = int(headers.get("x-upload-content-length", ""))
+            meta = json.loads(raw)
+        except ValueError:
+            return self._send(*drive_error(400, "badRequest", "Bad request.", "INVALID_ARGUMENT"))
+        problem = check_video_metadata(meta)
+        if problem:
+            return self._send(*problem)
+        with s.lock:
+            upload_id = f"upload-{len(s.uploads) + 1}"
+            s.uploads[upload_id] = {"total": total, "meta": meta, "data": b"", "video": None, "notify": query.get("notifySubscribers")}
+        where = s.location_override or f"{s.base}{YOUTUBE_PIECES}?uploadType=resumable&part=snippet,status&upload_id={upload_id}"
+        return self._send(200, b"", {"Location": where})
+
+    def _progress(self, upload):
+        """The answer to a piece or to the question "how much do you have?": the video when all of it is in, else a 308 and the Range."""
+        s = self.server
+        have = len(upload["data"])
+        if have >= upload["total"]:
+            with s.lock:
+                if upload["video"] is None:
+                    meta = upload["meta"]
+                    video_id = f"vid{len(s.videos) + 1:08d}"
+                    privacy = s.force_privacy or meta["status"]["privacyStatus"]
+                    s.videos.append({"id": video_id, "snippet": meta["snippet"], "privacy": privacy, "data": upload["data"], "notify": upload["notify"]})
+                    upload["video"] = {"kind": "youtube#video", "id": video_id, "snippet": meta["snippet"],
+                                       "status": {"privacyStatus": privacy, "uploadStatus": "uploaded"}}
+            return self._send(200, upload["video"])
+        return self._send(308, b"", {"Range": f"bytes=0-{have - 1}"} if have else {})  # no Range header at all when nothing is held
+
+    def _put(self, entry, body):
+        s = self.server
+        upload = s.uploads.get((entry["query"].get("upload_id") or [""])[0])
+        if entry["path"] != YOUTUBE_PIECES or upload is None:
+            return self._send(*drive_error(404, "notFound", "Not Found", "NOT_FOUND"))
+        if not self._bearer_ok(entry, YOUTUBE_UPLOAD):
+            return
+        action = self._queued("piece") or {}
+        if action.get("forget"):
+            s.uploads.clear()  # the upload expired on Google's side: it will not be found again
+        if action.get("drop") == "before":
+            self.close_connection = True  # the connection ends and the piece never arrived
+            return
+        if "status" in action:
+            return self._send(*drive_error(action["status"], action.get("reason", "backendError"), action.get("message", "Something went wrong."), "INTERNAL"))
+        match = re.fullmatch(r"bytes (?:(\d+)-(\d+)|\*)/(\d+)", entry["headers"].get("content-range", ""))
+        if not match or int(match.group(3)) != upload["total"]:
+            return self._send(*drive_error(400, "badRequest", "Invalid Content-Range.", "INVALID_ARGUMENT"))
+        if match.group(1) is None:  # a question, with no body
+            return self._progress(upload) if not body else self._send(*drive_error(400, "badRequest", "A question has no body.", "INVALID_ARGUMENT"))
+        start, end = int(match.group(1)), int(match.group(2))
+        if end - start + 1 != len(body):
+            return self._send(*drive_error(400, "badRequest", "The Content-Range does not match the body.", "INVALID_ARGUMENT"))
+        if end + 1 != upload["total"] and len(body) % PIECE_UNIT:
+            return self._send(*drive_error(400, "badRequest", "Every piece but the last has to be a multiple of 256 KiB.", "INVALID_ARGUMENT"))
+        if start != len(upload["data"]):  # out of step with what is held: say where things stand, and keep nothing
+            return self._progress(upload)
+        keep = action.get("keep")
+        upload["data"] += body if keep is None else body[:keep]
+        if action.get("drop") == "after":
+            self.close_connection = True  # the piece arrived and the answer never did
+            return
+        return self._progress(upload)
+
+    def do_PUT(self):  # noqa: N802
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self._put(self._record(len(body)), body)
 
     # -- the Drive API ----------------------------------------------------------------------------------------------------------------
 
@@ -246,6 +372,12 @@ class FakeGoogle(ThreadingHTTPServer):
         self.queues = {}
         self.known_types = ["video/mp4", "video/quicktime", "video/x-matroska", "video/webm"]
         self.granted_scope = None
+        self.refresh_scopes = {}  # what each refresh token was granted
+        self.access_scopes = {}  # what each access token was granted
+        self.uploads = {}  # YouTube uploads that were started, by the id in the address of their pieces
+        self.videos = []  # YouTube videos that were completed
+        self.force_privacy = None  # YouTube answers with this privacy whatever was asked for
+        self.location_override = None  # YouTube hands back this address for the pieces instead of its own
         self.omit_refresh = False
         self.reject_contains = False
         self.ignore_range = False
@@ -265,11 +397,12 @@ class FakeGoogle(ThreadingHTTPServer):
         return self.base + "/drive/v3"
 
     # -- what a test sets up -----------------------------------------------------------------------------------------------------------
-    def new_access_token(self):
+    def new_access_token(self, scope=DRIVE_READONLY):
         with self.lock:
             self._count += 1
             token = f"access-{self._count}"
             self.valid_access.add(token)
+            self.access_scopes[token] = scope
         return token
 
     def issue_code(self, sign_in_address):
@@ -277,7 +410,7 @@ class FakeGoogle(ThreadingHTTPServer):
         query = {k: v[0] for k, v in parse_qs(urlparse(sign_in_address).query).items()}
         code = f"code-{len(self.codes) + 1}-{random.Random().randrange(10**9)}"
         with self.lock:
-            self.codes[code] = {"challenge": query["code_challenge"], "redirect_uri": query["redirect_uri"]}
+            self.codes[code] = {"challenge": query["code_challenge"], "redirect_uri": query["redirect_uri"], "scope": query.get("scope", DRIVE_READONLY)}
         return code
 
     def add_file(self, file_id, name, content, **kwargs):

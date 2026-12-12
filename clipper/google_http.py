@@ -15,7 +15,7 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Mapping
+from typing import Any, Mapping, NamedTuple
 
 TIMEOUT = 30
 MAX_JSON_BYTES = 2_000_000
@@ -46,6 +46,16 @@ def check_url(url: str) -> str:
 def _host_allowed(host: str) -> bool:
     host = host.lower()
     return any(host == d or host.endswith("." + d) for d in REDIRECT_DOMAINS)
+
+
+def check_google_url(url: str) -> str:
+    """``check_url``, and the host has to be Google's too (this computer's own address is allowed: that is where the tests' stand-in is).
+    For an address Google hands back, such as where a resumable upload goes on, before the token is sent to it."""
+    check_url(url)
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    if host not in LOOPBACK_HOSTS and not _host_allowed(host):
+        raise GoogleHTTPError("Google sent CLIPPER to an address that isn't Google's, so CLIPPER stopped.")
+    return url
 
 
 class SafeRedirect(urllib.request.HTTPRedirectHandler):
@@ -114,5 +124,35 @@ def request_json(
         parsed = json_body(exc.read(MAX_JSON_BYTES)) if exc.fp is not None else {}
         reason, message = error_from(exc.code, parsed)
         raise GoogleHTTPError(message or f"Google answered {exc.code}.", exc.code, reason) from None
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+        raise GoogleHTTPError("Could not reach Google. Check the internet connection and try again.") from exc
+
+
+class Reply(NamedTuple):
+    status: int
+    headers: dict[str, str]  # names in lower case
+    body: bytes
+
+
+def send(
+    url: str,
+    *,
+    method: str = "GET",
+    data: bytes | None = None,
+    headers: Mapping[str, str] | None = None,
+    timeout: float = TIMEOUT,
+    max_body: int = MAX_JSON_BYTES,
+) -> Reply:
+    """One call to Google, whatever the answer: a 308 ("keep going") or an error comes back as a ``Reply`` for the caller to read, because
+    a resumable upload has to look at the status and headers of each one. Only a failure to reach Google raises (``GoogleHTTPError`` with
+    no status). Never follows a redirect, so the token in ``headers`` cannot be handed to another host."""
+    check_url(url)
+    request = urllib.request.Request(url, data=data, method=method, headers=dict(headers or {}))
+    try:
+        with opener(False).open(request, timeout=timeout) as response:
+            return Reply(response.status, {k.lower(): v for k, v in response.headers.items()}, response.read(max_body))
+    except urllib.error.HTTPError as exc:  # 308 and every error status end up here
+        body = exc.read(max_body) if exc.fp is not None else b""
+        return Reply(exc.code, {k.lower(): v for k, v in exc.headers.items()}, body)
     except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
         raise GoogleHTTPError("Could not reach Google. Check the internet connection and try again.") from exc
