@@ -1,9 +1,10 @@
 """Headless command-line interface for CLIPPER.
 
     clipper doctor [--check-ai]
-    clipper find URL [--clips N] [--profile viral|podcast] [--direction TEXT] ...
+    clipper drive login|ls|get|status|logout   connect Google Drive and download your videos from it
+    clipper find LINK_OR_FILE [--clips N] [--profile viral|podcast] [--direction TEXT] ...
     clipper process SESSION_DIR [--pick 1,3-4 | --top N] [--reframe ...] [--export] ...
-    clipper run URL [--clips N] [--top N] ...
+    clipper run LINK_OR_FILE [--clips N] [--top N] ...      (a YouTube link, or a video file such as a stream recording)
     clipper social SESSION_DIR      write a title, 3 caption angles and hashtags for each clip
     clipper trends [--refresh]      the trend list the captions draw on (web research is experimental, off by default)
     clipper review SESSION_DIR      write a review sheet (CSV) to rate the picks
@@ -22,13 +23,14 @@ import importlib
 import importlib.util
 import json
 import os
+import shlex
 import ssl
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import config, diagnostics, drama, profiles
+from . import config, diagnostics, drama, profiles, sources
 from .windowing import DEFAULT_OVERLAP_SECONDS, DEFAULT_WINDOW_SECONDS
 
 DEFAULT_OUT = "out"
@@ -303,7 +305,8 @@ def _find(args: argparse.Namespace) -> dict[str, Any]:
     _log(f"AI: {cfg.describe()}")
     ai = cfg.as_dict()
     ai.update(prompt_and_window_settings(args))
-    cookies = resolve_cookies(args.cookies)
+    source = sources.classify(args.url)  # a video file needs no YouTube login, so its cookies are not asked for
+    cookies = resolve_cookies(args.cookies) if source.needs_cookies else ""
 
     from .session import find_highlights_only
 
@@ -368,7 +371,9 @@ def _process(
     reframe = resolve_reframe(requested_reframe)
     if requested_reframe == "auto" and reframe == "centered":
         _log("MediaPipe not installed: using --reframe centered (no face tracking)")
-    resolve_cookies(cookies)
+    source = sources.classify(session["url"])  # raises now, not after the first clip, if the video file has been moved away
+    if source.needs_cookies:
+        resolve_cookies(cookies)
 
     result = render_clips(
         url=session["url"],
@@ -913,6 +918,55 @@ def _cmd_review(args: argparse.Namespace) -> int:
     return 0
 
 
+def _drive_file_id(text: str) -> str:
+    """The Drive file id in a share link, ``drive:<id>`` or a bare id."""
+    if sources.DRIVE_ID.fullmatch(text.strip()):
+        return text.strip()
+    source = sources.classify(text)
+    if source.kind != "drive":
+        raise ValueError("That isn't a Google Drive file. Give a Drive link, drive:<id>, or the file id that `clipper drive ls` shows.")
+    return source.ref
+
+
+def _cmd_drive(args: argparse.Namespace) -> int:
+    from . import drive as drive_module, oauth
+
+    store = oauth.TokenStore(oauth.default_store_path())
+    action = args.drive_action
+    if action == "status":
+        print(oauth.status(store)["message"])
+        return 0
+    if action == "logout":
+        print(oauth.disconnect(store))
+        return 0
+
+    client = oauth.load_client()  # says how to set it up if the client ID and secret are missing
+    if action == "login":
+        import webbrowser
+
+        tokens = oauth.login_in_browser(
+            oauth.Logins(client, store), open_url=(lambda address: False) if args.no_browser else webbrowser.open, log=_log
+        )
+        print(f"Connected{' as ' + tokens.email if tokens.email else ''}. See your videos with:  clipper drive ls")
+        return 0
+
+    drive = drive_module.Drive(oauth.GoogleSession(client, store))
+    if action == "ls":
+        files, more = drive.list_videos(search=args.search or "", page_size=args.limit)
+        if not files:
+            print("No videos found in your Google Drive" + (f" matching '{args.search}'." if args.search else "."))
+            return 0
+        for f in files:
+            length = f"{int(f.duration) // 3600}h{int(f.duration) % 3600 // 60:02d}m" if f.duration and f.duration >= 3600 else (f"{int(f.duration) // 60}m{int(f.duration) % 60:02d}s" if f.duration else "")
+            size = f"{f.size / 1e9:.1f} GB" if f.size and f.size >= 1e8 else (f"{(f.size or 0) / 1e6:.0f} MB")
+            print(f"  {f.id}  {size:>8}  {length:>7}  {f.modified[:10]}  {f.name}")
+        print("\nClip one with:  clipper run drive:<id>" + ("   (more videos match: use --search to narrow them down)" if more else ""))
+        return 0
+    path = drive.download(_drive_file_id(args.file), Path(args.out) / "uploads", _log)
+    print(f"\nSaved: {path}\nClip it with:  clipper run {shlex.quote(str(path))}")
+    return 0
+
+
 def _cmd_export(args: argparse.Namespace) -> int:
     _export(args.session_dir, args.to, args.open)
     return 0
@@ -1081,6 +1135,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     except config.ConfigError as exc:
         warn(str(exc))
 
+    from . import transcribe
+
+    listening = transcribe.status()
+    (ok if listening["ok"] else warn)(listening["message"])
+
+    from . import oauth
+
+    google = oauth.status(oauth.TokenStore(oauth.default_store_path()))
+    ok(google["message"] if google["configured"] else "Google Drive: not set up (optional, for clipping videos straight from Drive; the README has the steps)")
+
     if args.check_ai and cfg and cfg.is_claude:
         try:
             from . import claude_client
@@ -1169,7 +1233,12 @@ def build_parser() -> argparse.ArgumentParser:
         )
 
     def add_find_args(sp: argparse.ArgumentParser) -> None:
-        sp.add_argument("url")
+        sp.add_argument(
+            "url",
+            metavar="LINK_OR_FILE",
+            help="a YouTube link, or a video file on this computer (a stream recording, say). A file is listened to, "
+            "so it needs speech-to-text: see CLIPPER_STT_API_KEY in .env.example",
+        )
         sp.add_argument("--clips", type=int, default=5, help="how many highlights to request (default 5)")
         sp.add_argument("--sub-lang", default="en", help="subtitle language to fetch (default en)")
         sp.add_argument(
@@ -1335,6 +1404,20 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--good", type=float, default=7.0, help="your rating that counts as a good clip (default 7)")
     evaluate.add_argument("--k", type=int, default=3, help="check the model's top K picks (default 3)")
     evaluate.set_defaults(func=_cmd_eval)
+
+    drive = sub.add_parser("drive", help="connect Google Drive, then list and download your videos from it")
+    drive_sub = drive.add_subparsers(dest="drive_action", required=True)
+    login = drive_sub.add_parser("login", help="sign in to Google in your browser and allow CLIPPER to read your Drive videos")
+    login.add_argument("--no-browser", action="store_true", help="print the sign-in address instead of opening the browser")
+    drive_sub.add_parser("logout", help="disconnect Google Drive and have Google forget the permission")
+    drive_sub.add_parser("status", help="say whether Google Drive is set up and connected (no internet needed)")
+    ls = drive_sub.add_parser("ls", help="list the videos in your Drive, newest first")
+    ls.add_argument("--search", help="only videos whose name contains these words")
+    ls.add_argument("--limit", type=int, default=20, help="how many to list (default 20)")
+    get = drive_sub.add_parser("get", help="download one video from Drive (clipper run drive:<id> does this by itself)")
+    get.add_argument("file", metavar="LINK_OR_ID", help="a Drive share link, drive:<id>, or the id from `clipper drive ls`")
+    get.add_argument("--out", default=DEFAULT_OUT, help=f"output folder; the video goes in its uploads folder (default ./{DEFAULT_OUT})")
+    drive.set_defaults(func=_cmd_drive)
 
     gui = sub.add_parser(
         "gui",

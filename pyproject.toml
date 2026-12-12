@@ -42,6 +42,9 @@ dependencies = [
 # Face-tracked reframing. Optional because MediaPipe's current releases only ship
 # macOS wheels for Apple Silicon; Intel Macs need Python 3.9-3.12 (mediapipe 0.10.21).
 face = ["mediapipe>=0.10.0"]
+# Free speech-to-text on this computer (Whisper), for video files that have no captions. Optional: an online service
+# (CLIPPER_STT_API_KEY) does the same without installing anything. Wheels exist for Python 3.13 on Intel and Apple Macs and on Windows.
+stt = ["faster-whisper>=1.0"]
 dev = ["pytest>=8"]
 
 [project.urls]

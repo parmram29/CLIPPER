@@ -20,6 +20,8 @@ id_ed25519*
 # ---- Generated output ----
 out/
 models/
+# Where CLIPPER keeps what it is allowed to do for you (the Google sign-in), apart from the project files
+.clipper/
 
 # ---- Python ----
 __pycache__/

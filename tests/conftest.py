@@ -141,6 +141,98 @@ class _ClaudeHandler(BaseHTTPRequestHandler):
         pass
 
 
+def parse_multipart(content_type, body):
+    """The fields of a multipart/form-data body: ``{"file": {"filename", "size"}, "model": ["whisper-1"], ...}``."""
+    import re
+
+    found = re.search(r'boundary=(?:"([^"]+)"|([^;]+))', content_type)
+    boundary = (found.group(1) or found.group(2)).encode()
+    fields = {}
+    for part in body.split(b"--" + boundary):
+        part = part.strip(b"\r\n")
+        if not part or part == b"--":
+            continue
+        head, _, data = part.partition(b"\r\n\r\n")
+        name = re.search(rb'name="([^"]+)"', head)
+        filename = re.search(rb'filename="([^"]*)"', head)
+        if filename:
+            fields["file"] = {"filename": filename.group(1).decode(), "size": len(data.rstrip(b"\r\n"))}
+        elif name:
+            fields.setdefault(name.group(1).decode(), []).append(data.decode())
+    return fields
+
+
+class _SttHandler(BaseHTTPRequestHandler):
+    """An OpenAI-compatible /audio/transcriptions endpoint that records requests. ``server.respond(request)`` returns the JSON to send
+    (or ``(status, json)``); the default answers every piece with three words at 0.5 s, 1.0 s and 1.5 s from the start of the piece."""
+
+    def do_POST(self):  # noqa: N802
+        length = int(self.headers.get("Content-Length", 0))
+        fields = parse_multipart(self.headers.get("Content-Type", ""), self.rfile.read(length))
+        request = {"path": self.path, "auth": self.headers.get("Authorization"), "fields": fields,
+                   "filename": (fields.get("file") or {}).get("filename", "")}
+        with self.server.lock:
+            self.server.requests.append(request)
+        result = self.server.respond(request)
+        status, body = result if isinstance(result, tuple) else (200, result)
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+def default_stt_response(request):
+    import re
+
+    found = re.search(r"part_(\d+)\.", request["filename"])  # the piece number in "part_00002.mp3" (not the 3 in "mp3")
+    index = int(found.group(1)) if found else 0
+    words = [{"word": f" w{index}{n}", "start": 0.5 * (n + 1), "end": 0.5 * (n + 1) + 0.4} for n in range(3)]
+    return {"task": "transcribe", "language": "english", "duration": 10.0, "text": " ".join(w["word"].strip() for w in words),
+            "words": words, "segments": [{"id": 0, "start": 0.5, "end": 2.0, "text": "x", "no_speech_prob": 0.01, "avg_logprob": -0.2}]}
+
+
+@pytest.fixture
+def fake_stt(monkeypatch):
+    """A local OpenAI-compatible speech-to-text service. Set ``.respond`` to change what it says; inspect ``.requests``."""
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    server = HTTPServer(("127.0.0.1", 0), _SttHandler)
+    server.requests = []
+    server.lock = threading.Lock()
+    server.respond = default_stt_response
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    server.base_url = f"http://127.0.0.1:{server.server_port}/v1"
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def fake_google(monkeypatch):
+    """Google on this computer (tests/fake_google_server.py), with CLIPPER pointed at it and set up with its client ID and secret."""
+    from clipper import drive, oauth
+    from fake_google_server import FakeGoogle
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    server = FakeGoogle()
+    monkeypatch.setattr(oauth, "TOKEN_URL", server.base + "/token")
+    monkeypatch.setattr(oauth, "REVOKE_URL", server.base + "/revoke")
+    monkeypatch.setattr(oauth, "ABOUT_URL", server.api + "/about?fields=user(emailAddress)")
+    monkeypatch.setattr(drive, "API", server.api)
+    monkeypatch.setenv("CLIPPER_GOOGLE_CLIENT_ID", server.client_id)
+    monkeypatch.setenv("CLIPPER_GOOGLE_CLIENT_SECRET", server.client_secret)
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
 @pytest.fixture(autouse=True)
 def _isolate_environment(monkeypatch, tmp_path_factory):
     """No test may read a real .env, use a real API key (which would spend real money), touch the
@@ -154,8 +246,13 @@ def _isolate_environment(monkeypatch, tmp_path_factory):
         # Claude settings, and the Anthropic variables the SDK would otherwise pick up by itself
         "CLIPPER_PROVIDER", "CLIPPER_EFFORT", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
         "CLIPPER_MAX_FPS", "CLIPPER_MAX_HEIGHT",  # how much video there is to encode
+        "CLIPPER_STT", "CLIPPER_STT_API_KEY", "CLIPPER_STT_BASE_URL", "CLIPPER_STT_MODEL", "CLIPPER_STT_LOCAL_MODEL",
+        "CLIPPER_STT_DEVICE", "CLIPPER_LANGUAGE", "CLIPPER_AUDIO_TRACK",  # how a video without captions is listened to
+        "CLIPPER_GOOGLE_CLIENT_ID", "CLIPPER_GOOGLE_CLIENT_SECRET",  # the Google sign-in
     ):
         monkeypatch.delenv(var, raising=False)
+    # Where the Google sign-in is kept: always a fresh folder, so no test can read or write a real one.
+    monkeypatch.setenv("CLIPPER_DATA_DIR", str(tmp_path_factory.mktemp("clipper-data")))
     monkeypatch.setenv("CLIPPER_AUTO_TRENDS", "0")  # tests of automatic research switch it on
     monkeypatch.setenv("CLIPPER_LIVE_TRENDS", "0")  # tests of the live feeds switch it on and fake the network
     monkeypatch.setenv("CLIPPER_CACHE_DIR", str(tmp_path_factory.mktemp("clipper-cache")))

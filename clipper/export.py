@@ -56,8 +56,11 @@ def _source_line(session: Mapping[str, Any], highlight: Mapping[str, Any]) -> st
     span = " - ".join(t for t in (clock(highlight.get("start_time")), clock(highlight.get("end_time"))) if t)
     info = session.get("video_info")
     channel = str(info.get("channel") or "").strip() if isinstance(info, Mapping) else ""
+    saved = session.get("source") if isinstance(session.get("source"), Mapping) else {}
+    # A video file is named, not located: the exported folder gets shared, and a path would give away the account name on this computer.
+    where = str(saved.get("name") or "").strip() if saved.get("kind") in ("file", "drive") else str(session.get("url") or "").strip()
     parts = [
-        str(session.get("url") or "").strip(),
+        where,
         f"at {span}" if span else "",
         f"(channel: {channel})" if channel else "",
     ]

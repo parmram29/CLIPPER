@@ -8,7 +8,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import encoding
+from . import encoding, sources
+from .local_media import cut_local_section
 from .video_processor import download_video_section
 from .portrait import convert_to_portrait, convert_to_portrait_centered
 from .hook_generator import generate_hook
@@ -128,6 +129,7 @@ def process_selected_highlights(
     session_path = Path(session_dir)
     clips_dir = session_path / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
+    source = sources.classify(url)  # a link is downloaded from, a file is cut out of; a file that has gone is reported before any work
 
     temp_dir = session_path / "_temp"
     temp_dir.mkdir(parents=True, exist_ok=True)
@@ -195,18 +197,27 @@ def process_selected_highlights(
 
         # Step 1: Download video section. An end past the source duration is
         # fine — yt-dlp clamps the range to what the video actually has.
-        log(f"[{i}/{total}] Downloading video section {start_stamp} -> {end_stamp}...")
         step_clock = time.monotonic()
-        video_path = download_video_section(
-            url=url,
-            start_time=start_stamp,
-            end_time=end_stamp,
-            output_path=section_path,
-            log=log,
-            max_height=source_height,
-        )
-        spent["cut"] = time.monotonic() - step_clock
-        log(f"[{i}/{total}] Section downloaded: {video_path}")
+        if source.is_file:
+            # CLIPPER: the video is a file on this computer, so nothing is downloaded: the section is cut straight out of it.
+            log(f"[{i}/{total}] Cutting video section {start_stamp} -> {end_stamp} from the file...")
+            video_path = cut_local_section(
+                source.ref, start_time=start_stamp, end_time=end_stamp, output_path=section_path, log=log, max_height=source_height
+            )
+            spent["cut"] = time.monotonic() - step_clock
+            log(f"[{i}/{total}] Section cut: {video_path}")
+        else:
+            log(f"[{i}/{total}] Downloading video section {start_stamp} -> {end_stamp}...")
+            video_path = download_video_section(
+                url=url,
+                start_time=start_stamp,
+                end_time=end_stamp,
+                output_path=section_path,
+                log=log,
+                max_height=source_height,
+            )
+            spent["cut"] = time.monotonic() - step_clock
+            log(f"[{i}/{total}] Section downloaded: {video_path}")
 
         # Step 2: Portrait conversion
         portrait_path = str(temp_dir / f"portrait_{i:03d}.mp4")
