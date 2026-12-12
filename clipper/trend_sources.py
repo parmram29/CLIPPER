@@ -13,6 +13,7 @@ Replies are read with plain patterns or JSON, not an XML parser: this is data fr
 
 from __future__ import annotations
 
+import email.utils
 import html
 import json
 import re
@@ -22,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from . import niches
 from .trend_net import FeedError
 from .trend_rank import Items
 
@@ -55,7 +57,29 @@ RSS_FEEDS = {
         "https://www.polygon.com/rss/index.xml",
         "https://knowyourmeme.com/newsfeed.rss",
     ),
+    # The next four are for the other niche packs (niches.py). Like the two above they could not be reached from where
+    # they were written; one that is wrong or gone is reported by `clipper trends --live` and skipped, never fatal.
+    "sports": (
+        "https://www.espn.com/espn/rss/news",
+        "https://feeds.bbci.co.uk/sport/rss.xml",
+        "https://www.cbssports.com/rss/headlines/",
+    ),
+    "tech": (
+        "https://techcrunch.com/feed/",
+        "https://www.theverge.com/rss/index.xml",
+        "https://feeds.arstechnica.com/arstechnica/index",
+    ),
+    "music": (
+        "https://www.billboard.com/feed/",
+        "https://www.rollingstone.com/feed/",
+        "https://pitchfork.com/feed/feed-news/rss",
+    ),
+    "food": (
+        "https://www.eater.com/rss/index.xml",
+        "https://www.bonappetit.com/feed/rss",
+    ),
 }
+FRESH_HOURS = 72  # a headline older than this is not "what is hot right now"; one with no date is kept
 
 
 class Skipped(FeedError):
@@ -97,8 +121,13 @@ def geo_code(region: str | None) -> str:
 
 
 def category_for(*texts: str | None) -> str:
-    words = set(re.findall(r"[a-z0-9]+", " ".join(t or "" for t in texts).lower()))
-    return "gaming" if words & GAMING_WORDS else "entertainment"
+    """Which curated news feeds fit this text: gaming, else the best-matching niche pack's (sports, tech, music, food, or "general"
+    for a kind of account with none), else entertainment as before."""
+    joined = " ".join(t or "" for t in texts)
+    if set(re.findall(r"[a-z0-9]+", joined.lower())) & GAMING_WORDS:
+        return "gaming"
+    packs = niches.match(joined)
+    return packs[0].news if packs else "entertainment"
 
 
 def _text(raw: str) -> str:
@@ -112,10 +141,36 @@ def strip_publisher(title: str) -> str:
     return re.sub(r"\s+[-|]\s+[^-|]{2,40}$", "", title).strip()
 
 
-def parse_rss_titles(text: str, limit: int = MAX_TITLES) -> list[str]:
-    """Item titles from an RSS or Atom feed. The feed's own title is not an item, so it is skipped."""
+def _item_time(block: str) -> float | None:
+    """When an RSS or Atom item was published (seconds since 1970), or None if it says nothing readable."""
+    for tag in ("pubDate", "published", "updated", "dc:date"):
+        found = re.search(rf"<{tag}[^>]*>(.*?)</{tag}>", block, flags=re.S | re.I)
+        if not found:
+            continue
+        raw = _text(found.group(1))
+        try:
+            when = email.utils.parsedate_to_datetime(raw)
+        except (TypeError, ValueError, IndexError):
+            try:
+                when = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return when.timestamp()
+    return None
+
+
+def parse_rss_titles(text: str, limit: int = MAX_TITLES, *, newer_than: float | None = None) -> list[str]:
+    """Item titles from an RSS or Atom feed. The feed's own title is not an item, so it is skipped.
+
+    With ``newer_than`` (seconds since 1970) an item that says it was published before then is left out, so old
+    news does not pass as hot. An item with no readable date is kept: a feed that never dates anything still works.
+    """
     titles = []
     for block in re.findall(r"<(?:item|entry)[\s>].*?</(?:item|entry)>", text, flags=re.S | re.I):
+        if newer_than is not None and (when := _item_time(block)) is not None and when < newer_than:
+            continue
         match = re.search(r"<title[^>]*>(.*?)</title>", block, flags=re.S | re.I)
         title = strip_publisher(_text(match.group(1))) if match else ""
         if title:
@@ -306,19 +361,29 @@ def _mastodon(ctx: Ctx, fetch: Fetch) -> Items:
     return Items(tags=parse_mastodon(fetch(mastodon_url())))
 
 
-def _entertainment_rss(ctx: Ctx, fetch: Fetch) -> Items:
-    titles = _merge_titles(fetch, list(RSS_FEEDS.get(ctx.category, RSS_FEEDS["entertainment"])), parse_rss_titles)
-    return Items(texts=titles[:80])
+def _fresh_titles(ctx: Ctx) -> Callable[[str], list[str]]:
+    """Reads a news feed, leaving out items older than FRESH_HOURS."""
+    cutoff = ctx.now - FRESH_HOURS * 3600
+    return lambda text: parse_rss_titles(text, newer_than=cutoff)
+
+
+def _news_feeds(ctx: Ctx, fetch: Fetch) -> Items:
+    """The curated news feeds for this kind of account. A niche with none (fitness, business, a podcast) skips this
+    source instead of reading entertainment news that has nothing to do with it."""
+    feeds = RSS_FEEDS.get(ctx.category)
+    if not feeds:
+        raise Skipped("skipped: there are no curated news feeds for this kind of account (the other sources still run)")
+    return Items(texts=_merge_titles(fetch, list(feeds), _fresh_titles(ctx))[:80])
 
 
 def _google_news(ctx: Ctx, fetch: Fetch) -> Items:
     urls = [google_news_url(s, ctx.geo) for s in _need_seeds(ctx)]
-    return Items(texts=_merge_titles(fetch, urls, parse_rss_titles))
+    return Items(texts=_merge_titles(fetch, urls, _fresh_titles(ctx)))
 
 
 def _bing_news(ctx: Ctx, fetch: Fetch) -> Items:
     urls = [bing_news_url(s) for s in _need_seeds(ctx)]
-    return Items(texts=_merge_titles(fetch, urls, parse_rss_titles))
+    return Items(texts=_merge_titles(fetch, urls, _fresh_titles(ctx)))
 
 
 def _suggest_google(ctx: Ctx, fetch: Fetch) -> Items:
@@ -366,7 +431,7 @@ BUILTIN: tuple[Source, ...] = (
     Source("wikipedia", "Wikipedia most-read", "general", ("wikimedia.org",), _wikipedia),
     Source("bluesky", "Bluesky trending", "general", ("public.api.bsky.app",), _bluesky),
     Source("mastodon", "Mastodon trending tags", "general", ("mastodon.social",), _mastodon),
-    Source("news_feeds", "Entertainment and gaming news", "general", ALL_RSS_HOSTS, _entertainment_rss),
+    Source("news_feeds", "News feeds for your niche", "general", ALL_RSS_HOSTS, _news_feeds),
     Source("google_news", "Google News", "niche", ("news.google.com",), _google_news),
     Source("bing_news", "Bing News", "niche", ("www.bing.com",), _bing_news),
     Source("suggest_google", "Google/YouTube search suggestions", "niche", ("suggestqueries.google.com",), _suggest_google),

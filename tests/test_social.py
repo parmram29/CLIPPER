@@ -4,6 +4,7 @@ import time
 
 import pytest
 
+from clipper import creator as creator_mod
 from clipper import social, trends as trends_mod
 from clipper.viral_prompt import CATEGORIES
 
@@ -139,10 +140,10 @@ def test_stale_trends_are_flagged_to_the_model(tmp_path):
     assert "STALE" not in _prompt(trends=_trends(tmp_path, "#fresh", age_days=2))
 
 
-def test_the_prompt_limits_trending_tags_to_two_and_only_if_listed_and_fitting():
+def test_the_prompt_limits_trending_tags_to_one_and_only_if_listed_and_fitting():
     prompt = _prompt()
-    assert "up to TWO current tags" in prompt and "come from the trend list" in prompt
-    assert "genuinely fit this clip" in prompt
+    assert "at most ONE current tag" in prompt and "comes from the trend list" in prompt
+    assert "genuinely fits this clip" in prompt
 
 
 def test_the_prompt_tells_the_model_not_to_waste_a_slot_on_fyp_tags():
@@ -209,7 +210,7 @@ def test_limits_are_enforced_in_code_even_if_the_model_ignores_them(fake_llm):
     assert len(copy["title"]) <= social.TITLE_MAX
     assert len(copy["variants"]) == social.MAX_VARIANTS
     assert all(len(v["caption"]) <= social.CAPTION_MAX and len(v["style"]) <= 20 for v in copy["variants"])
-    assert len(copy["hashtags"]) == social.MAX_HASHTAGS
+    assert len(copy["hashtags"]) == social.DEFAULT_HASHTAGS < social.MAX_HASHTAGS  # a clip gets four, not as many as the model likes
     assert len(copy["keywords"]) <= social.MAX_KEYWORDS and all(len(k) <= social.KEYWORD_MAX for k in copy["keywords"])
     assert len(copy["pinned_comment"]) <= social.PINNED_MAX
 
@@ -277,3 +278,110 @@ def test_loading_missing_or_corrupt_copy_gives_none(tmp_path):
     social.save_social(tmp_path, 1, {"title": "x"})
     social.social_path(tmp_path, 1).write_text("{ broken", encoding="utf-8")
     assert social.load_social(tmp_path, 1) is None
+
+
+# --- fewer, smarter hashtags ---------------------------------------------------------------------
+
+
+def choose(raw, **kw):
+    return social.choose_hashtags(raw, **kw)
+
+
+def test_tags_that_say_nothing_about_the_clip_are_dropped():
+    tags, roles = choose(["fyp", "ForYou", "foryoupage", "viral", "trending", "gta6", "explore"])
+    assert tags == ["gta6"] and roles == {"gta6": "clip"}
+
+
+def test_a_clip_gets_four_tags_by_default_and_never_more_than_five_whatever_is_asked():
+    raw = [f"tag{i}" for i in range(12)]
+    assert len(choose(raw)[0]) == social.DEFAULT_HASHTAGS == 4
+    assert len(choose(raw, count=3)[0]) == 3
+    assert len(choose(raw, count=5)[0]) == 5
+    assert len(choose(raw, count=99)[0]) == social.MAX_HASHTAGS == 5
+    assert len(choose(raw, count=0)[0]) == 1  # never an empty list from a bad number
+
+
+def test_the_persons_own_tag_comes_first_counts_toward_the_total_and_is_never_doubled():
+    tags, roles = choose(["gta6", "MyStream", "glitch", "funny", "fails"], count=4, brand="#MyStream")
+    assert tags[0] == "mystream" and roles["mystream"] == "brand"
+    assert len(tags) == 4 and tags.count("mystream") == 1
+
+
+def test_a_broad_tag_for_the_niche_is_added_when_the_model_gave_none_and_kept_when_it_did():
+    tags, roles = choose(["gta6", "glitch"], broad=("gaming", "gamer"))
+    assert roles == {"gta6": "clip", "glitch": "clip", "gaming": "niche"}
+    tags, roles = choose(["gaming", "gta6"], broad=("gaming", "gamer"))
+    assert roles == {"gta6": "clip", "gaming": "niche"}  # one broad tag, and it is the one the model picked
+
+
+def test_at_most_one_current_tag_survives_and_a_tag_is_only_current_if_it_was_supplied():
+    tags, roles = choose(["loveisblind", "reunion", "drama", "madeup"], trend=["loveisblind", "reunion"])
+    assert [t for t, r in roles.items() if r == "trend"] == ["loveisblind"]
+    assert "reunion" not in tags  # a second current tag is not squeezed in as an ordinary one
+    assert roles["madeup"] == "clip"
+
+
+def test_when_there_is_no_room_the_order_of_importance_is_clip_own_tag_niche_then_current_then_more_clip():
+    raw = ["gta6", "glitch", "funny", "current"]
+    tags, roles = choose(raw, count=3, brand="me", broad=("gaming",), trend=["current"])
+    assert set(roles.values()) == {"clip", "brand", "niche"}  # the current tag is the one that waits
+    tags, roles = choose(raw, count=4, brand="me", broad=("gaming",), trend=["current"])
+    assert set(roles.values()) == {"clip", "brand", "niche", "trend"}
+    assert tags == ["me", "gta6", "gaming", "current"]  # own tag, then about the clip, then the niche, then current
+
+
+def test_words_the_person_said_to_avoid_are_never_used_and_a_banned_own_tag_is_not_added():
+    tags, _ = choose(["gta6", "drama", "Cringe"], avoid=["#drama", "cringe"], broad=("drama",))
+    assert tags == ["gta6"]
+
+
+def test_a_very_long_tag_is_dropped_not_cut_into_a_different_word():
+    assert choose(["x" * 31, "ok"])[0] == ["ok"]
+
+
+def test_the_prompt_asks_for_the_chosen_number_and_names_the_rule_for_the_persons_own_tag():
+    me = creator_mod.clean({"niches": ["gaming-funny"], "hashtags": 3, "brand_tag": "mystream", "avoid": "cringe"})
+    prompt = social.build_prompt(HIGHLIGHT, language="English", platform="tiktok", niche=None, trends=None, creator=me, hashtags=me.hashtags)
+    assert "2 in all" in prompt  # three, minus their own
+    assert "#mystream, is added for them" in prompt and "Never use these words or tags: cringe" in prompt
+    assert "for example: gaming, gamer, gameplay" in prompt
+    assert "3 to 5" not in prompt
+
+
+def test_the_prompt_carries_what_the_person_wrote_about_their_account():
+    me = creator_mod.clean({"niches": ["gaming-funny"], "topics": "GTA 6, Fortnite", "voice": "dry, a little sarcastic",
+                            "call_to_action": "full stream on my channel", "platforms": ["tiktok", "shorts"]})
+    prompt = social.build_prompt(HIGHLIGHT, language="English", platform="tiktok", niche=None, trends=None, creator=me)
+    assert "Account niche: Gaming: funny and wild moments" in prompt
+    assert "What they cover: GTA 6, Fortnite." in prompt
+    assert "How they talk: dry, a little sarcastic." in prompt
+    assert "full stream on my channel" in prompt and "never as an order" in prompt
+    assert "posted to TikTok and YouTube Shorts, so keep the wording neutral" in prompt
+    three = creator_mod.clean({"platforms": ["tiktok", "reels", "shorts"]})
+    assert "posted to TikTok, Instagram Reels and YouTube Shorts" in social.build_prompt(
+        HIGHLIGHT, language="English", platform="tiktok", niche=None, trends=None, creator=three)
+    one = creator_mod.clean({"platforms": ["reels"], "about": "x"})
+    assert "posted to" not in social.build_prompt(HIGHLIGHT, language="English", platform="tiktok", niche=None, trends=None, creator=one)
+
+
+def test_a_niche_given_for_one_run_beats_the_saved_one():
+    me = creator_mod.clean({"about": "cooking"})
+    prompt = social.build_prompt(HIGHLIGHT, language="English", platform="tiktok", niche="reality TV", trends=None, creator=me)
+    assert "Account niche: reality TV." in prompt and "Account niche: cooking" not in prompt
+
+
+def test_generation_applies_the_persons_choices_and_labels_each_tag(fake_llm):
+    fake_llm.reply = json.dumps({**FULL_REPLY, "hashtags": ["fyp", "gta6", "glitch", "funny", "fails", "chaos"]})
+    me = creator_mod.clean({"niches": ["gaming-funny"], "hashtags": 4, "brand_tag": "mystream"})
+    copy = social.generate_social_copy(HIGHLIGHT, _ai(fake_llm), creator=me)
+    assert copy["hashtags"] == ["mystream", "gta6", "glitch", "gaming"]  # own tag, then about the clip, then the broad one
+    assert copy["hashtag_roles"] == {"mystream": "brand", "gta6": "clip", "gaming": "niche", "glitch": "clip"}
+    assert copy["trend_tags_used"] == []
+
+
+def test_a_tag_that_only_sits_on_the_source_video_is_not_called_trending(fake_llm):
+    fake_llm.reply = json.dumps({**FULL_REPLY, "hashtags": ["loveisblind", "reunion"]})
+    live = trends_mod.Trends(None, "x", 0.1, ("reunion", "loveisblind"), False, False, source="feeds", verified=True, video_tags=("loveisblind",))
+    copy = social.generate_social_copy(HIGHLIGHT, _ai(fake_llm), trends=live)
+    assert copy["hashtag_roles"] == {"loveisblind": "clip", "reunion": "trend"}
+    assert copy["trend_tags_used"] == ["reunion"]

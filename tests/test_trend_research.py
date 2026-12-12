@@ -696,10 +696,12 @@ def test_the_cli_picks_the_native_route_for_an_alibaba_key_without_being_told_to
 
     monkeypatch.setattr(tr, "auto_trends", fake_auto)
     monkeypatch.chdir(tmp_path)
-    alibaba = {"CLIPPER_API_KEY": "k", "CLIPPER_BASE_URL": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "CLIPPER_AUTO_TRENDS": "1"}
+    # CLIPPER_LIVE_TRENDS=0 in these env dicts: a dict passed in replaces os.environ, and with live feeds on, a connected computer
+    # would read the real feeds, get an answer, and never reach the AI research this test is about.
+    alibaba = {"CLIPPER_API_KEY": "k", "CLIPPER_BASE_URL": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "CLIPPER_AUTO_TRENDS": "1", "CLIPPER_LIVE_TRENDS": "0"}
     cli.load_trends_for_run(None, alibaba)
     assert seen["api"] == "dashscope"
-    other = {"CLIPPER_API_KEY": "k", "CLIPPER_BASE_URL": "https://api.openai.com/v1", "CLIPPER_MODEL": "m", "CLIPPER_AUTO_TRENDS": "1"}
+    other = {"CLIPPER_API_KEY": "k", "CLIPPER_BASE_URL": "https://api.openai.com/v1", "CLIPPER_MODEL": "m", "CLIPPER_AUTO_TRENDS": "1", "CLIPPER_LIVE_TRENDS": "0"}
     cli.load_trends_for_run(None, other)
     assert seen["api"] == "compat"
 
@@ -710,7 +712,8 @@ def test_with_claude_the_cli_does_not_start_web_research_and_says_why(monkeypatc
     called = []
     monkeypatch.setattr(tr, "auto_trends", lambda *a, **k: called.append(1))
     monkeypatch.chdir(tmp_path)
-    found = cli.load_trends_for_run(None, {"CLIPPER_API_KEY": "sk-ant-test-1234", "CLIPPER_AUTO_TRENDS": "1"})  # pragma: allowlist secret
+    env = {"CLIPPER_API_KEY": "sk-ant-test-1234", "CLIPPER_AUTO_TRENDS": "1", "CLIPPER_LIVE_TRENDS": "0"}  # pragma: allowlist secret
+    found = cli.load_trends_for_run(None, env)  # live feeds off: see the note in the test above
     assert found is None and called == []
     assert "not used with Claude" in capsys.readouterr().out
 

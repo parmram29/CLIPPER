@@ -60,6 +60,7 @@ class Trends:
     source: str = "file"  # "file" (you wrote it) or "web" (researched automatically)
     verified: bool | None = None  # web only: True if every item was matched to a returned source
     note: str = ""  # web only: what the research was about, for display
+    video_tags: tuple[str, ...] = ()  # feeds only: tags on the source video itself that no other source is using. Not "trending".
 
 
 def extract_hashtags(text: str) -> list[str]:

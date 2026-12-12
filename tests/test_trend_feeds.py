@@ -6,7 +6,7 @@ import pytest
 from clipper import cli, trend_feeds as feeds, trend_research, trends as trends_mod
 from clipper.trend_net import FeedError
 
-NOW = 1_763_553_600.0  # 2026-11-19 12:00 UTC
+NOW = 1_763_553_600.0  # 2025-11-19 12:00 UTC
 HOUR = 3600
 
 GOOGLE = """<rss xmlns:ht="https://trends.google.com/trending/rss"><channel><title>x</title>
@@ -306,7 +306,7 @@ def test_init_sites_makes_the_file_once(monkeypatch, tmp_path, capsys):
 
 def test_the_saved_result_survives_a_round_trip_and_old_caches_still_load(tmp_path):
     result, _, _ = read(tmp_path)
-    path = trend_research.cache_path("reality tv", "United States", f"{feeds.PLATFORM_KEY}|reality tv", tmp_path)
+    path = feeds._cache_file("reality tv", "United States", ("reality tv",), tmp_path, "entertainment")
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["notes"] and saved["platform"] == feeds.PLATFORM_KEY
     del saved["notes"]  # a cache written before notes existed

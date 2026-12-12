@@ -7,8 +7,8 @@ and word timings (the word-by-word captions are burned in from them).
 
 Two ways to listen, chosen by ``CLIPPER_STT`` (default ``auto``):
 
-* ``api``: any OpenAI-compatible transcription service (OpenAI, Groq, or a server of your own). Fast, nothing to install, a few cents an
-  hour of video. Needs its own key, ``CLIPPER_STT_API_KEY``: the Claude key is never sent to a speech service.
+* ``api``: any OpenAI-compatible transcription service (OpenAI, Groq, or a server of your own). Fast and nothing to install, but the service bills for it (its
+  prices are on its own site; they were not checked when this was written). Needs its own key, ``CLIPPER_STT_API_KEY``: the Claude key is never sent to a speech service.
 * ``local``: Whisper running on this computer through the optional ``faster-whisper`` package. Free and private, but slower on a laptop.
 
 Long recordings are split into chunks of audio. Each finished chunk is saved, so a four-hour recording that stops at 90% carries on
@@ -167,7 +167,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
 
     raise STTError(
         "Nothing is set up to listen to videos, and a video file has no captions to read instead. Either put a speech-to-text key in the "
-        ".env file (CLIPPER_STT_API_KEY, for OpenAI or Groq: quick and cheap), or install the free local option with:  pip install faster-whisper"
+        ".env file (CLIPPER_STT_API_KEY, for OpenAI or Groq: quick, and billed by them), or install the free local option with:  pip install faster-whisper"
     )
 
 
@@ -394,7 +394,9 @@ def _local_chunk(model: Any, settings: Settings, path: Path, offset: float) -> d
 
 def fingerprint(media_path: str, track: int) -> str:
     stat = Path(media_path).stat()
-    return hashlib.sha1(f"{CACHE_VERSION}|{Path(media_path).resolve()}|{stat.st_size}|{stat.st_mtime_ns}|{track}".encode()).hexdigest()[:16]
+    # Only a short name for a saved transcript, not a security measure; usedforsecurity=False says so.
+    text = f"{CACHE_VERSION}|{Path(media_path).resolve()}|{stat.st_size}|{stat.st_mtime_ns}|{track}"
+    return hashlib.sha1(text.encode(), usedforsecurity=False).hexdigest()[:16]
 
 
 def transcribe_media(

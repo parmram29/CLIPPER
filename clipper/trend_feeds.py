@@ -49,7 +49,7 @@ PARTIAL_KEEP_HOURS = 24  # a much thinner refresh does not replace a saved resul
 TOTAL_SECONDS = 30  # the whole refresh is capped, however many sources there are
 WORKERS = 6
 PLATFORM_KEY = "live-radar"  # keeps this cache apart from the AI web-research cache
-MAX_SEEDS = 2
+MAX_SEEDS = 3
 MAX_VIDEO_TAGS = 15
 TEXT_LIMIT = 1800
 
@@ -83,10 +83,11 @@ def video_items(video_info: Mapping[str, Any] | None) -> Items:
     return Items(texts=[title] if title else [], tags=list(dict.fromkeys(tags))[:MAX_VIDEO_TAGS])
 
 
-def video_seeds(video_info: Mapping[str, Any] | None, niche: str | None) -> tuple[str, ...]:
-    """What to ask the topic-based sources about: the video's subject first, then the account's niche."""
+def video_seeds(video_info: Mapping[str, Any] | None, niche: str | None, topics: Sequence[str] = ()) -> tuple[str, ...]:
+    """What to ask the topic-based sources about: the person's own topics first (they know what they cover, and a
+    stream's title rarely says), then the video's subject, then the account's niche."""
     seeds: list[str] = []
-    for text in (clean_title((video_info or {}).get("title")), " ".join((niche or "").split())):
+    for text in (*[" ".join(str(t).split()) for t in topics[:2]], clean_title((video_info or {}).get("title")), " ".join((niche or "").split())):
         if text and text.lower() not in (s.lower() for s in seeds):
             seeds.append(text)
     return tuple(seeds[:MAX_SEEDS])
@@ -188,6 +189,7 @@ def build_report(
     topics += [f"search: {phrase}" for phrase in ranked.searching]
     video = next((e for e in evidence if e.id == "video"), None)
     topics += [f"video: {tag}" for tag in (video.items.tags if video else [])]
+    topics += [f"videoonly: {tag}" for tag in _video_only(video, evidence, ranked)]
     return Report(
         hashtags=list(ranked.tags),
         topics=topics,
@@ -199,6 +201,20 @@ def build_report(
         platform=PLATFORM_KEY,
         notes=list(notes),
     )
+
+
+def _video_only(video: Evidence | None, evidence: Sequence[Evidence], ranked: trend_rank.Ranked) -> list[str]:
+    """The source video's own tags that nothing else vouches for: no other source reports the tag and it is not the name of
+    something that is hot. Carrying a tag is not evidence that it is trending, so these are never called trending."""
+    if video is None:
+        return []
+
+    def squash(tag: str) -> str:
+        return trend_rank.normalize(tag).replace(" ", "")
+
+    vouched = {squash(t) for e in evidence if e.id != "video" for t in e.items.tags}
+    vouched |= {trend_rank.tag_from(c.name) or "" for c in ranked.hot}
+    return [t for t in dict.fromkeys(squash(t) for t in video.items.tags) if t and t not in vouched]
 
 
 def _entries(report: Report, prefix: str) -> list[str]:
@@ -238,7 +254,8 @@ def to_trends(report: Report, *, now: float | None = None) -> Trends:
     text = "\n".join(lines)
     if len(text) > TEXT_LIMIT:
         text = text[:TEXT_LIMIT].rsplit("\n", 1)[0]
-    tags = tuple(dict.fromkeys([*report.hashtags, *_entries(report, "video:")]))
+    video_only = tuple(dict.fromkeys(_entries(report, "videoonly:")))
+    tags = tuple(dict.fromkeys([*report.hashtags, *_entries(report, "video:")]))  # the video's own tags stay on offer, even past the limit
     return Trends(
         path=None,
         text=text,
@@ -249,6 +266,7 @@ def to_trends(report: Report, *, now: float | None = None) -> Trends:
         source="feeds",
         verified=report.verified,
         note=f"{report.n_sources} sources; {report.niche or 'general'}; {report.region or 'US'}",
+        video_tags=video_only,
     )
 
 
@@ -257,8 +275,10 @@ def to_trends(report: Report, *, now: float | None = None) -> Trends:
 # ---------------------------------------------------------------------------
 
 
-def _cache_file(niche: str | None, region: str | None, seeds: Sequence[str], cache_dir: str | Path | None) -> Path:
-    return trend_research.cache_path(niche, region, f"{PLATFORM_KEY}|{'+'.join(seeds)}", cache_dir)
+def _cache_file(niche: str | None, region: str | None, seeds: Sequence[str], cache_dir: str | Path | None, category: str = "") -> Path:
+    # The news category is part of the name: someone who switches from a gaming niche to a podcast one keeps the same words
+    # for a while, and must not be shown the other niche's news from a copy that is still fresh.
+    return trend_research.cache_path(niche, region, f"{PLATFORM_KEY}|{category}|{'+'.join(seeds)}", cache_dir)
 
 
 def _fail_path(cache_file: Path) -> Path:
@@ -303,6 +323,8 @@ def auto_feeds(
     env: Mapping[str, str] | None = None,
     sites_path: str | Path | None = None,
     ytdlp_search: trend_sources.YtSearch | None = None,
+    topics: Sequence[str] = (),
+    category: str | None = None,
 ) -> Trends | None:
     """Live trends for this niche, country and video: the saved copy while it is under REFRESH_HOURS old,
     otherwise read afresh. Never raises. If nothing at all can be read it says why, keeps using the last
@@ -310,8 +332,9 @@ def auto_feeds(
     log = log or (lambda m: None)
     env = os.environ if env is None else env
     current = time.time() if now is None else now
-    seeds = video_seeds(video_info, niche)
-    path = _cache_file(niche, region, seeds, cache_dir)
+    seeds = video_seeds(video_info, niche, topics)
+    category = category or trend_sources.category_for(niche, *seeds)
+    path = _cache_file(niche, region, seeds, cache_dir, category)
     cached = trend_research.load_cache(path)
 
     if cached and not force and (current - cached.fetched_at) < REFRESH_HOURS * 3600:
@@ -332,7 +355,7 @@ def auto_feeds(
             seeds=seeds,
             video=video_items(video_info),
             ytdlp_search=ytdlp_search or trend_sources.default_ytdlp_search(env.get("CLIPPER_COOKIES") or "cookies.txt"),
-            category=trend_sources.category_for(niche, *seeds),
+            category=category,
         )
         evidence, notes = gather(ctx, sources, fetch=fetch)
         notes += [f"trend_sites.txt: {p}" for p in site_problems]
@@ -379,11 +402,13 @@ def status(
     *,
     now: float | None = None,
     cache_dir: str | Path | None = None,
+    topics: Sequence[str] = (),
+    category: str | None = None,
 ) -> dict[str, Any]:
     """What the app shows: when the account-level trends were last read and how it went. Local files only."""
     current = time.time() if now is None else now
-    seeds = video_seeds(None, niche)
-    path = _cache_file(niche, region, seeds, cache_dir)
+    seeds = video_seeds(None, niche, topics)
+    path = _cache_file(niche, region, seeds, cache_dir, category or trend_sources.category_for(niche, *seeds))
     cached = trend_research.load_cache(path)
     failure = _recent_failure(path, current)
     return {

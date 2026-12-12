@@ -7,6 +7,8 @@
     clipper run LINK_OR_FILE [--clips N] [--top N] ...      (a YouTube link, or a video file such as a stream recording)
     clipper social SESSION_DIR      write a title, 3 caption angles and hashtags for each clip
     clipper trends [--refresh]      the trend list the captions draw on (web research is experimental, off by default)
+    clipper me [--niches ...]       who you are (niche, topics, country, hashtags per clip) so everything fits you
+    clipper plan                    your plan: what to clip, how to write each post, what a week looks like
     clipper review SESSION_DIR      write a review sheet (CSV) to rate the picks
     clipper export SESSION_DIR      gather finished clips into one folder (for AirDrop)
     clipper eval review.csv         compare the model's scores with your ratings
@@ -350,11 +352,12 @@ def _process(
     region: str | None = None,
     auto_trends: bool = True,
     refresh_trends: bool = False,
+    creator: Any = None,
 ) -> dict[str, Any]:
     session = load_session(session_dir)
     chosen = select_highlights(session, pick=pick, top=top)
     # Read these before rendering, so a mistyped --trends path fails now, not after the render.
-    niche_text = resolve_niche(niche)
+    niche_text = resolve_niche(niche, creator=creator)
     trends = (
         load_trends_for_run(
             trends_file,
@@ -363,6 +366,7 @@ def _process(
             auto=auto_trends,
             refresh=refresh_trends,
             video_info=session.get("video_info"),
+            creator=creator,
         )
         if social
         else None
@@ -403,7 +407,7 @@ def _process(
     if social:
         failed_indexes = {f["clip_index"] for f in failed}
         rendered = [h for h in chosen if h.get("_highlight_index") not in failed_indexes]
-        _generate_social(session_dir, session, rendered, niche=niche_text, trends=trends)
+        _generate_social(session_dir, session, rendered, niche=niche_text, trends=trends, creator=creator)
     if export or export_to or open_after:
         _export(session_dir, export_to, open_after)
     return result
@@ -511,14 +515,22 @@ def _ytdlp_verbose(enabled: bool):
             os.environ["CLIPPER_YTDLP_VERBOSE"] = previous
 
 
-def resolve_niche(cli_value: str | None, env: Mapping[str, str] | None = None) -> str | None:
+def resolve_niche(cli_value: str | None, env: Mapping[str, str] | None = None, creator: Any = None) -> str | None:
+    """What the account is about: the option or ``CLIPPER_NICHE`` if given, else what the saved profile says (see creator.py)."""
     env = os.environ if env is None else env
-    return (cli_value or env.get("CLIPPER_NICHE") or "").strip() or None
+    return (cli_value or env.get("CLIPPER_NICHE") or "").strip() or (creator.search_text() if creator else "") or None
 
 
-def resolve_region(cli_value: str | None, env: Mapping[str, str] | None = None) -> str | None:
+def resolve_region(cli_value: str | None, env: Mapping[str, str] | None = None, creator: Any = None) -> str | None:
     env = os.environ if env is None else env
-    return (cli_value or env.get("CLIPPER_REGION") or "").strip() or None
+    return (cli_value or env.get("CLIPPER_REGION") or "").strip() or (creator.region if creator else "") or None
+
+
+def saved_creator() -> Any:
+    """The saved profile of the person using CLIPPER (empty if they never made one). Never raises."""
+    from . import creator
+
+    return creator.load()
 
 
 def auto_trends_enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -595,6 +607,7 @@ def load_trends_for_run(
     auto: bool = True,
     refresh: bool = False,
     video_info: Mapping[str, Any] | None = None,
+    creator: Any = None,
 ):
     """Work out which trends the captions should use, and say what was found.
 
@@ -625,7 +638,8 @@ def load_trends_for_run(
         from . import trend_feeds
 
         found = trend_feeds.auto_feeds(
-            niche=niche, region=resolve_region(region, env), video_info=video_info, force=refresh, log=_log, env=env
+            niche=niche, region=resolve_region(region, env, creator), video_info=video_info, force=refresh, log=_log, env=env,
+            topics=creator.topics if creator else (), category=creator.news_category() if creator else None,
         )
         if found:
             _log(trends_mod.describe(found))
@@ -639,7 +653,7 @@ def load_trends_for_run(
             found = trend_research.auto_trends(
                 ai,
                 niche=niche,
-                region=resolve_region(region, env),
+                region=resolve_region(region, env, creator),
                 force=refresh,
                 log=_log,
                 api=search_api(env),
@@ -661,6 +675,7 @@ def _generate_social(
     force: bool = False,
     niche: str | None = None,
     trends: Any = None,
+    creator: Any = None,
 ) -> int:
     """Write a title, caption and hashtags for each chosen clip. Returns how many were written.
 
@@ -682,7 +697,7 @@ def _generate_social(
         if not force and social_mod.load_social(session_dir, index):
             continue
         try:
-            copy = social_mod.generate_social_copy(h, ai, language=language, niche=niche, trends=trends)
+            copy = social_mod.generate_social_copy(h, ai, language=language, niche=niche, trends=trends, creator=creator)
         except Exception as exc:  # noqa: BLE001
             _log(f"Could not write a caption for clip {index + 1}: {str(exc)[:200]}")
             continue
@@ -741,13 +756,13 @@ def _process_options(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _cmd_process(args: argparse.Namespace) -> int:
-    result = _process(args.session_dir, pick=args.pick, top=args.top, **_process_options(args))
+    result = _process(args.session_dir, pick=args.pick, top=args.top, creator=saved_creator(), **_process_options(args))
     return 1 if result["failed"] else 0
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
     session = _find(args)
-    result = _process(session["session_dir"], pick=None, top=args.top, **_process_options(args))
+    result = _process(session["session_dir"], pick=None, top=args.top, creator=saved_creator(), **_process_options(args))
     return 1 if result["failed"] else 0
 
 
@@ -755,7 +770,8 @@ def _cmd_social(args: argparse.Namespace) -> int:
     session = load_session(args.session_dir)
     chosen = select_highlights(session, pick=args.pick, top=args.top)
     ai = config.load_ai_config().as_dict()
-    niche = resolve_niche(args.niche)
+    creator = saved_creator()
+    niche = resolve_niche(args.niche, creator=creator)
     written = _generate_social(
         args.session_dir,
         session,
@@ -763,12 +779,15 @@ def _cmd_social(args: argparse.Namespace) -> int:
         ai=ai,
         force=args.force,
         niche=niche,
+        creator=creator,
         trends=load_trends_for_run(
             args.trends,
             niche=niche,
             region=args.region,
             auto=not args.no_auto_trends,
             refresh=args.refresh_trends,
+            video_info=session.get("video_info"),
+            creator=creator,
         ),
     )
     if written == 0:
@@ -799,8 +818,9 @@ def _cmd_trends(args: argparse.Namespace) -> int:
 
     from . import trend_research
 
-    niche = resolve_niche(args.niche)
-    region = resolve_region(args.region)
+    creator = saved_creator()
+    niche = resolve_niche(args.niche, creator=creator)
+    region = resolve_region(args.region, creator=creator)
 
     if args.diagnose:
         ai = search_ai_config()
@@ -813,7 +833,9 @@ def _cmd_trends(args: argparse.Namespace) -> int:
     if args.live:
         from . import trend_feeds
 
-        found = trend_feeds.auto_feeds(niche=niche, region=region, force=True, log=_log)
+        found = trend_feeds.auto_feeds(
+            niche=niche, region=region, force=True, log=_log, topics=creator.topics, category=creator.news_category()
+        )
         if found is None:
             print("Nothing could be read. Check your internet connection and try again; the lines above say which source failed.")
             return 1
@@ -842,6 +864,69 @@ def _cmd_trends(args: argparse.Namespace) -> int:
         return 1 if args.refresh else 0
     print(trends_mod.describe(trend_research.to_trends(report)))
     _print_report(report)
+    return 0
+
+
+ME_OPTIONS = {
+    "niches": "niches", "about": "about", "topics": "topics", "country": "region", "platforms": "platforms", "hashtags": "hashtags",
+    "brand_tag": "brand_tag", "voice": "voice", "avoid": "avoid", "cta": "call_to_action", "posts_per_week": "posts_per_week",
+}
+
+
+def _cmd_me(args: argparse.Namespace) -> int:
+    from . import creator, niches
+
+    if args.list:
+        group = ""
+        for niche in niches.PACKS:
+            if niche.group != group:
+                group = niche.group
+                print(f"\n{group}")
+            print(f"  {niche.id:20} {niche.label}: {niche.blurb}")
+        print("\nExample: clipper me --niches gaming-funny --topics \"GTA 6, Fortnite\" --country \"United States\"")
+        return 0
+    given = {key: getattr(args, name) for name, key in ME_OPTIONS.items() if getattr(args, name) is not None}
+    if args.clear:
+        try:
+            had = creator.forget()
+        except OSError as exc:
+            raise ValueError(f"could not delete {creator.path()}: {exc.strerror or exc}") from None
+        print("Forgot everything saved." if had else "Nothing was saved.")
+        return 0
+    current = creator.load()
+    if given:
+        merged = {**current.as_dict(), **given}
+        if "about" in given and "niches" not in given and not current.niches:
+            merged["niches"] = [n.id for n in niches.match(given["about"])[: niches.MAX_NICHES]]  # a match to start from, shown below
+        try:
+            current = creator.clean(merged)
+        except creator.CreatorError as exc:
+            raise ValueError(str(exc)) from None
+        try:
+            where = creator.save(current)
+        except OSError as exc:
+            raise ValueError(f"could not save to {creator.path()}: {exc.strerror or exc}") from None
+        print(f"Saved to {where}")
+    packs = current.packs()
+    print("Niches:         " + (" / ".join(f"{p.label} [{p.id}]" for p in packs) or "none chosen (clipper me --list shows the choices)"))
+    print(f"About:          {current.about or '-'}")
+    print(f"Topics:         {', '.join(current.topics) or '-'}")
+    print(f"Country:        {current.region or '- (trends are read for the United States)'}")
+    print("Posts to:       " + ", ".join(creator.PLATFORMS[k] for k in current.platforms))
+    print(f"Hashtags/clip:  {current.hashtags}" + (f", plus your own #{current.brand_tag}" if current.brand_tag else ""))
+    print(f"Voice:          {current.voice or '-'}")
+    print(f"Never use:      {', '.join(current.avoid) or '-'}")
+    print(f"Call to action: {current.call_to_action or '-'}")
+    print(f"Posts per week: {current.posts_per_week}")
+    if not current.saved:
+        print("\nNothing saved yet. Try: clipper me --niches gaming-funny --topics \"GTA 6\"   (or use My plan in the app)")
+    return 0
+
+
+def _cmd_plan(args: argparse.Namespace) -> int:
+    from . import plan
+
+    print(plan.build(saved_creator()).as_text())
     return 0
 
 
@@ -1372,6 +1457,25 @@ def build_parser() -> argparse.ArgumentParser:
     trends.add_argument("--region", help="where your audience is (default: $CLIPPER_REGION)")
     trends.add_argument("--file", metavar="FILE", help="your own file (default: $CLIPPER_TRENDS, then ./trends.txt)")
     trends.set_defaults(func=_cmd_trends)
+
+    me = sub.add_parser("me", help="see or change who you are (niche, topics, country, hashtags) so captions and trends fit you")
+    me.add_argument("--niches", help="up to three, comma separated; `clipper me --list` shows the choices")
+    me.add_argument("--list", action="store_true", help="list the niches you can pick")
+    me.add_argument("--about", help="what your account is about, in your words")
+    me.add_argument("--topics", help="the games, shows or people you cover, comma separated (up to 6)")
+    me.add_argument("--country", help="where your audience is, e.g. 'United States' or 'uk'")
+    me.add_argument("--platforms", help="where you post: tiktok, reels, shorts (comma separated)")
+    me.add_argument("--hashtags", help="hashtags per clip, 3 to 5 (default 4)")
+    me.add_argument("--brand-tag", help="your own hashtag, put on every clip")
+    me.add_argument("--voice", help="how you talk, in a sentence, so captions sound like you")
+    me.add_argument("--avoid", help="words or tags to never use, comma separated")
+    me.add_argument("--cta", help="what your pinned comment can point to, e.g. 'Full stream on my channel'")
+    me.add_argument("--posts-per-week", help="how many clips a week you want to post (default 5)")
+    me.add_argument("--clear", action="store_true", help="forget everything saved")
+    me.set_defaults(func=_cmd_me)
+
+    plan = sub.add_parser("plan", help="print your plan: what to clip, how to write each post, what a week looks like")
+    plan.set_defaults(func=_cmd_plan)
 
     check = sub.add_parser(
         "check",

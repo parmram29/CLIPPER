@@ -23,6 +23,7 @@ import re
 from pathlib import Path
 from typing import Any, Mapping
 
+from . import creator as creator_mod
 from . import llm
 from .trends import Trends
 
@@ -32,7 +33,14 @@ PINNED_MAX = 100
 KEYWORD_MAX = 40
 MAX_VARIANTS = 3
 MAX_KEYWORDS = 3
-MAX_HASHTAGS = 5
+MAX_HASHTAGS = creator_mod.MAX_HASHTAGS  # the most a clip can ever have
+DEFAULT_HASHTAGS = creator_mod.DEFAULT_HASHTAGS  # what it gets unless the person chose another number
+MAX_TREND_TAGS = 1  # a current tag is worth having once; a clip full of them reads as chasing
+TAG_MAX_CHARS = 30
+# Tags that say nothing about the clip. TikTok's newsroom is reported to say #fyp, #foryou and #foryoupage work like any
+# other tag, so they do not reach a bigger audience; "viral" and "trending" are CLIPPER's own additions to the list.
+GENERIC_TAGS = frozenset("fyp foryou foryoupage foryourpage fy viral trending explore explorepage".split())
+ROLES = ("brand", "clip", "niche", "trend")  # what a tag is for, shown by the app
 EXCERPT_CHARS = 900
 SOCIAL_DIRNAME = "social"
 
@@ -74,7 +82,7 @@ Write all of this in casual {language}:
    - "hot take": a bold one-line stance.
    Each caption: at most 150 characters. The first 100 characters carry the hook (only the start shows before "more"). Put one natural search keyword early. No hashtags inside it, at most 1 or 2 emoji. Tone for this clip: {tone}.
    Do NOT reveal the punchline, the ending or the answer: a viewer who knows the ending has no reason to stay.
-3. hashtags: 3 to 5, lowercase, written without the # sign and without spaces. Mix one or two broad tags for the category with one or two specific to what actually happens. Add up to TWO current tags, and only if they come from the trend list above (a topic from it written as a tag counts) AND genuinely fit this clip: the same show, person, event or subject. A tag that does not fit misleads viewers: skip it. Do not use #fyp, #foryou or #foryoupage: TikTok says they do not help.
+3. hashtags: {hashtag_rule}
 4. keywords: three short phrases someone might type into search to find this clip.
 5. pinned_comment: one line (at most 100 characters) that invites replies, such as a question or a vote.
 
@@ -82,6 +90,53 @@ Truthfulness: never invent facts, names or quotes that are not in the clip facts
 
 Return ONLY JSON in exactly this shape:
 {"title": "...", "captions": [{"style": "tease", "text": "..."}, {"style": "question", "text": "..."}, {"style": "hot take", "text": "..."}], "hashtags": ["...", "..."], "keywords": ["...", "...", "..."], "pinned_comment": "..."}"""
+
+
+def _hashtag_rule(count: int, creator: creator_mod.Creator | None) -> str:
+    """The instruction for the hashtags: few, each one earning its place, at most one current tag."""
+    own = creator.brand_tag if creator else ""
+    broad = creator.broad_tags()[:3] if creator else ()
+    asked = count - (1 if own else 0)
+    parts = [
+        f"{asked} in all (fewer only if fewer genuinely fit), lowercase, written without the # sign and without spaces. "
+        "A few tags that describe this clip beat many: a tag that does not fit misleads viewers, so skip it. "
+        "Use tags specific to what actually happens (a name, a game, an event, the subject), plus one broad tag for the account's niche",
+    ]
+    if broad:
+        parts[0] += f" (for example: {', '.join(broad)})"
+    parts[0] += (
+        ". Add at most ONE current tag, and only if it comes from the trend list above (a topic from it written as a tag counts) "
+        "AND genuinely fits this clip: the same show, person, event or subject. If none fits, use a specific tag instead."
+    )
+    if own:
+        parts.append(f"The account's own tag, #{own}, is added for them, so do not include it.")
+    parts.append("Do not use #fyp, #foryou or #foryoupage: they say nothing about this clip.")
+    if creator and creator.avoid:
+        parts.append("Never use these words or tags: " + ", ".join(creator.avoid) + ".")
+    return " ".join(parts)
+
+
+def _creator_block(creator: creator_mod.Creator | None, niche: str | None) -> str:
+    """What the account is, in their own words, so the copy sounds like them and fits what they cover."""
+    lines: list[str] = []
+    about = (niche or "").strip() or (creator.niche_text() if creator else "")
+    if about:
+        lines.append(f"Account niche: {about}. Keep hashtags and wording consistent with it.")
+    if creator:
+        packs = [p.label for p in creator.packs()]
+        if packs and about != " / ".join(packs):
+            lines.append("The account makes: " + " / ".join(packs) + ".")
+        if creator.topics:
+            lines.append("What they cover: " + ", ".join(creator.topics) + ".")
+        if creator.voice:
+            lines.append(f"How they talk: {creator.voice}. Write the way they would say it.")
+        if creator.call_to_action:
+            lines.append(f"The pinned comment may point to this when it fits naturally, and never as an order: {creator.call_to_action}")
+        if len(creator.platforms) > 1:
+            names = [creator_mod.PLATFORMS[k] for k in creator.platforms]
+            joined = ", ".join(names[:-1]) + " and " + names[-1]
+            lines.append(f"The same copy is posted to {joined}, so keep the wording neutral.")
+    return ("\n" + "\n".join(lines)) if lines else ""
 
 
 def _truncate(text: Any, limit: int) -> str:
@@ -92,8 +147,8 @@ def _truncate(text: Any, limit: int) -> str:
     return (cut or text[: limit - 1]) + "…"
 
 
-def normalize_hashtags(raw: Any) -> list[str]:
-    """Lowercase, strip ``#`` and anything that is not a word character, dedupe, cap at five."""
+def normalize_hashtags(raw: Any, limit: int = MAX_HASHTAGS) -> list[str]:
+    """Lowercase, strip ``#`` and anything that is not a word character, dedupe, cap at ``limit`` (five by default)."""
     if isinstance(raw, str):
         raw = re.split(r"[\s,]+", raw)
     tags: list[str] = []
@@ -101,7 +156,54 @@ def normalize_hashtags(raw: Any) -> list[str]:
         tag = re.sub(r"[^\w]", "", str(item).lower())
         if tag and tag not in tags:
             tags.append(tag)
-    return tags[:MAX_HASHTAGS]
+    return tags[:limit]
+
+
+def choose_hashtags(
+    raw: Any,
+    *,
+    count: int = DEFAULT_HASHTAGS,
+    brand: str = "",
+    broad: Any = (),
+    trend: Any = (),
+    avoid: Any = (),
+) -> tuple[list[str], dict[str, str]]:
+    """The few tags a clip actually gets, and what each is for ("brand", "clip", "niche" or "trend").
+
+    The model proposes; this decides. Tags that say nothing about a clip (#fyp and the like), anything the
+    person said to avoid and anything very long are dropped. At most ``MAX_TREND_TAGS`` current tag survives.
+    When there is not room for everything the order of importance is: one tag about this clip, the person's own
+    tag, one broad tag for their niche (a suggested one is added if the model gave none), one current tag, then
+    more tags about the clip. The person's own tag counts toward ``count``.
+    """
+    count = max(1, min(int(count), MAX_HASHTAGS))
+    banned = GENERIC_TAGS | set(normalize_hashtags(list(avoid or ()), limit=100))
+    own = next(iter(normalize_hashtags([brand], limit=1)), "")
+    broad_tags = [t for t in normalize_hashtags(list(broad or ()), limit=100) if t not in banned]
+    trend_tags = set(normalize_hashtags(list(trend or ()), limit=1000))
+
+    proposed = [t for t in normalize_hashtags(raw, limit=100) if t not in banned and t != own and len(t) <= TAG_MAX_CHARS]
+    clip_tags = [t for t in proposed if t not in trend_tags and t not in broad_tags]
+    niche_tags = [t for t in proposed if t in broad_tags] or broad_tags[:1]
+    trend_picks = [t for t in proposed if t in trend_tags][:MAX_TREND_TAGS]
+
+    chosen: dict[str, str] = {}
+
+    def take(tag: str | None, role: str) -> None:
+        if tag and tag not in chosen and len(chosen) < count:
+            chosen[tag] = role
+
+    take(next(iter(clip_tags), None), "clip")
+    take(own or None, "brand")
+    take(next(iter(niche_tags), None), "niche")
+    for tag in trend_picks:
+        take(tag, "trend")
+    for tag in clip_tags[1:]:
+        take(tag, "clip")
+
+    order = {role: i for i, role in enumerate(("brand", "clip", "niche", "trend"))}
+    tags = sorted(chosen, key=lambda t: (order[chosen[t]], list(chosen).index(t)))
+    return tags, {t: chosen[t] for t in tags}
 
 
 def _facts(highlight: Mapping[str, Any]) -> str:
@@ -161,16 +263,18 @@ def build_prompt(
     platform: str,
     niche: str | None,
     trends: Trends | None,
+    creator: creator_mod.Creator | None = None,
+    hashtags: int = DEFAULT_HASHTAGS,
 ) -> str:
     tone = TONE_BY_CATEGORY.get(str(highlight.get("category") or "").lower(), DEFAULT_TONE)
-    niche_line = f"\nAccount niche: {niche.strip()}. Keep hashtags and wording consistent with it." if niche and niche.strip() else ""
     return (
         _PROMPT.replace("{platform}", platform)
         .replace("{language}", language)
         .replace("{facts}", _facts(highlight))
-        .replace("{niche}", niche_line)
+        .replace("{niche}", _creator_block(creator, niche))
         .replace("{trends}", _trends_block(trends))
         .replace("{tone}", tone)
+        .replace("{hashtag_rule}", _hashtag_rule(hashtags, creator))
     )
 
 
@@ -212,9 +316,16 @@ def generate_social_copy(
     platform: str = "tiktok",
     niche: str | None = None,
     trends: Trends | None = None,
+    creator: creator_mod.Creator | None = None,
+    hashtags: int | None = None,
 ) -> dict[str, Any]:
-    """Ask the model for post copy, then enforce the limits in code."""
-    prompt = build_prompt(highlight, language=language, platform=platform, niche=niche, trends=trends)
+    """Ask the model for post copy, then enforce the limits in code.
+
+    ``creator`` is who the account belongs to (see creator.py). It shapes the prompt, and decides which of the
+    model's hashtags are kept: ``hashtags`` (or the creator's own number) of them, with their own tag first.
+    """
+    count = hashtags if hashtags is not None else (creator.hashtags if creator else DEFAULT_HASHTAGS)
+    prompt = build_prompt(highlight, language=language, platform=platform, niche=niche, trends=trends, creator=creator, hashtags=count)
     text, _usage = llm.chat(ai, prompt, system=_SYSTEM, temperature=0.8, max_tokens=700, json_mode=True)
     data = llm.extract_json(text)
     if isinstance(data, list) and data:
@@ -223,16 +334,26 @@ def generate_social_copy(
         raise ValueError("the model did not return a JSON object")
 
     variants = _variants(data, highlight)
-    hashtags = normalize_hashtags(data.get("hashtags"))
+    # Only tags that are trending, never ones that only sit on the source video (those are specific to it, not current).
+    trending = [t for t in (trends.hashtags if trends else ()) if t not in (trends.video_tags if trends else ())]
+    tags, roles = choose_hashtags(
+        data.get("hashtags"),
+        count=count,
+        brand=creator.brand_tag if creator else "",
+        broad=creator.broad_tags() if creator else (),
+        trend=trending,
+        avoid=creator.avoid if creator else (),
+    )
     return {
         "title": _truncate(data.get("title") or highlight.get("title"), TITLE_MAX),
         "caption": variants[0]["caption"] if variants else "",
         "variants": variants,
-        "hashtags": hashtags,
+        "hashtags": tags,
+        "hashtag_roles": roles,
         "keywords": _keywords(data.get("keywords")),
         "pinned_comment": _truncate(data.get("pinned_comment"), PINNED_MAX),
         # which supplied trend tags the model actually used, so results can be compared later
-        "trend_tags_used": [t for t in hashtags if trends and t in trends.hashtags],
+        "trend_tags_used": [t for t in tags if roles.get(t) == "trend"],
         "trends_age_days": round(trends.age_days, 1) if trends else None,
         "platform": platform,
     }
