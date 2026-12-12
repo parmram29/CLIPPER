@@ -13,9 +13,9 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import parse_qs, urlparse
 
-from .. import sources
+from .. import sources, youtube
 
-KINDS = ("find", "run", "process", "export")
+KINDS = ("find", "run", "process", "export", "youtube")
 
 # style -> (highlight profile, --drama-share override). "drama" keeps the 6-of-8 drama check;
 # "wild" is for funny / chaotic / reaction clips, where "mostly arguments" is the wrong rule.
@@ -185,6 +185,26 @@ def _process_flags(params: Mapping[str, Any]) -> list[str]:
     return flags
 
 
+def _youtube_command(session: Path, params: Mapping[str, Any]) -> list[str]:
+    """Publish one clip to the person's YouTube channel. It is private unless the page says otherwise, and public takes a separate,
+    explicit ``confirm_public: true`` (a button the person pressed), so a page that forgets it, or a request that was made up, cannot
+    publish to everyone by accident. Nothing here can name a file: the clip is a number within a session that exists."""
+    clip = _int(params.get("clip"), "The clip number", 1, MAX_PICK_NUMBER, 0)
+    if clip < 1:
+        raise RequestError("Choose which clip to publish.")
+    privacy = params.get("privacy") or youtube.DEFAULT_PRIVACY
+    if privacy not in youtube.PRIVACY:
+        raise RequestError("Choose who can watch it: only you (private), people with the link (unlisted) or everyone (public).")
+    argv = ["youtube", "upload", str(session), f"--clip={clip}", f"--privacy={privacy}"]
+    if privacy == "public":
+        if params.get("confirm_public") is not True:
+            raise RequestError("Publishing as public needs your confirmation, because anyone can watch it straight away.")
+        argv.append("--confirm-public")
+    if _bool(params.get("again"), False):
+        argv.append("--again")
+    return argv
+
+
 def build_command(
     kind: str, params: Mapping[str, Any], out_dir: str | Path, upload_path: Callable[[str], Path | None] | None = None
 ) -> list[str]:
@@ -216,6 +236,8 @@ def build_command(
         return argv
 
     session = session_path(out_dir, params.get("session"))
+    if kind == "youtube":
+        return _youtube_command(session, params)
     if kind == "process":
         picks = ",".join(str(n) for n in _picks(params.get("picks")))
         return ["process", str(session), f"--pick={picks}", *_process_flags(params)]

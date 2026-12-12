@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
-from .. import drama, export
+from .. import drama, export, youtube
 from ..social import load_social
 from .commands import SESSION_ID
 
@@ -144,6 +144,7 @@ def read_session(out_dir: str | Path, session_id: str) -> dict[str, Any] | None:
     picks = []
     for index, h in enumerate(highlights):
         rendered = master_path(out_dir, session_id, index) is not None
+        copy = load_social(folder, index)
         picks.append(
             {
                 "number": index + 1,
@@ -161,7 +162,9 @@ def read_session(out_dir: str | Path, session_id: str) -> dict[str, Any] | None:
                 "opening": drama.opening_score(h),
                 "rendered": rendered,
                 "video": f"/media/{session_id}/{index}" if rendered else None,
-                "social": _social_view(load_social(folder, index)),
+                "social": _social_view(copy),
+                "shorts": youtube.shorts_post(copy, h, index).view(),  # what would be sent to YouTube: shown, never sent from here
+                "youtube": youtube.load_record(folder, index),  # set once the clip was uploaded: its links and privacy
             }
         )
 

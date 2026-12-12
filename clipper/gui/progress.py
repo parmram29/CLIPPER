@@ -18,6 +18,7 @@ SESSION_SAVED = re.compile(r"Session data saved to: (.+)[/\\]session_data\.json\
 WINDOW = re.compile(r"Window (\d+)/(\d+):")
 LISTENING = re.compile(r"Transcribing (\d+)/(\d+) parts")
 DRIVE_PERCENT = re.compile(r"Google Drive: (\d+)%")
+UPLOAD_PERCENT = re.compile(r"YouTube: (\d+)%")
 FOUND = re.compile(r"Found (\d+) valid highlights")
 PROCESSING = re.compile(r"Processing clip (\d+)/(\d+):")
 CLIP_LINE = re.compile(r"\[(\d+)/(\d+)\] (.*)")
@@ -42,12 +43,14 @@ STEP_LABELS = {
     "clips": "Making the clips",
     "words": "Writing titles and hashtags",
     "export": "Saving to your folder",
+    "upload": "Sending the clip to YouTube",
 }
 STEPS_FOR = {
     "find": ("captions", "moments"),
     "run": ("captions", "moments", "clips", "words", "export"),
     "process": ("clips", "words", "export"),
     "export": ("export",),
+    "youtube": ("upload",),
 }
 # How much of the bar each part of a job is worth.
 WEIGHTS = {
@@ -55,6 +58,7 @@ WEIGHTS = {
     "run": {"find": 0.30, "clips": 0.55, "words": 0.10, "export": 0.05},
     "process": {"clips": 0.80, "words": 0.15, "export": 0.05},
     "export": {"export": 1.0},
+    "youtube": {"upload": 1.0},
 }
 
 
@@ -72,6 +76,8 @@ class _State:
         self.social = 0
         self.exported_to: str | None = None
         self.listening = False  # a video file is listened to instead of read from captions
+        self.upload = 0.0  # 0..1 through sending a clip to YouTube
+        self.uploading = False
         self.headline = "Starting…"
 
     def _advance(self, fraction: float, headline: str | None = None) -> None:
@@ -97,6 +103,15 @@ class _State:
             self._advance(0.01, "Getting your video from Google Drive…")
         elif match := DRIVE_PERCENT.match(line):
             self._advance(0.01 + 0.03 * int(match.group(1)) / 100, f"Getting your video from Google Drive: {match.group(1)}%…")
+        elif line.startswith("YouTube: uploading"):
+            self.uploading = True
+            self.headline = "Sending the clip to YouTube…"
+        elif match := UPLOAD_PERCENT.match(line):
+            self.upload = max(self.upload, int(match.group(1)) / 100)
+            self.headline = f"Sending the clip to YouTube: {match.group(1)}%…"
+        elif line.startswith("YouTube: uploaded"):
+            self.upload = 1.0
+            self.headline = "Uploaded to YouTube."
         elif line.startswith("Video file:"):
             self.listening = True
             self._advance(0.04, "Looking at the video file…")
@@ -169,6 +184,7 @@ class _State:
             "clips": clips,
             "words": words,
             "export": 1.0 if self.exported_to else 0.0,
+            "upload": self.upload,
         }
         weights = WEIGHTS[kind]
         percent = round(100 * sum(weights[k] * parts[k] for k in weights))
@@ -179,6 +195,7 @@ class _State:
             "clips": self.clip_total is not None,
             "words": self.render_done,
             "export": self.render_done or kind == "export",
+            "upload": self.uploading,
         }
         finished = {
             "captions": self.find >= 0.25,
@@ -186,6 +203,7 @@ class _State:
             "clips": self.render_done,
             "words": self.render_done and total > 0 and self.social >= total,
             "export": self.exported_to is not None,
+            "upload": self.upload >= 1.0,
         }
         steps = []
         for key in STEPS_FOR[kind]:

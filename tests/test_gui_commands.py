@@ -297,3 +297,68 @@ def test_a_file_name_that_looks_like_an_option_cannot_become_one(tmp_path):
     argv = c.build_command("find", {"source": {"type": "upload", "id": "abc123"}}, tmp_path / "out", lambda upload_id: video)
     assert argv[1] == str(video) and argv[1].startswith("/")
     assert parse(argv).url == str(video)
+
+
+# --- sending a clip to YouTube -------------------------------------------------------------------------------------------------------
+
+
+def test_the_youtube_command_is_private_and_asks_for_nothing_more_by_default(tmp_path):
+    folder = make_session(tmp_path)
+    argv = c.build_command("youtube", {"session": "20261105_130426", "clip": 2}, tmp_path / "out")
+    assert argv == ["youtube", "upload", str(folder), "--clip=2", "--privacy=private"]
+    args = parse(argv)
+    assert (args.command, args.youtube_action, args.session_dir, args.clip) == ("youtube", "upload", str(folder), 2)
+    assert (args.privacy, args.confirm_public, args.notify, args.again) == ("private", False, False, False)
+
+
+def test_public_is_only_built_when_the_page_says_the_person_confirmed_it(tmp_path):
+    make_session(tmp_path)
+    ask = {"session": "20261105_130426", "clip": 1, "privacy": "public"}
+    for confirm in (None, False, "true", "yes", 1, 0, [], {}, "True"):
+        with pytest.raises(c.RequestError, match="needs your confirmation"):
+            c.build_command("youtube", {**ask, "confirm_public": confirm}, tmp_path / "out")
+    with pytest.raises(c.RequestError, match="needs your confirmation"):
+        c.build_command("youtube", ask, tmp_path / "out")
+    args = parse(c.build_command("youtube", {**ask, "confirm_public": True}, tmp_path / "out"))
+    assert (args.privacy, args.confirm_public) == ("public", True)
+
+
+def test_confirming_does_not_change_a_private_or_unlisted_upload(tmp_path):
+    make_session(tmp_path)
+    for privacy in ("private", "unlisted"):
+        argv = c.build_command("youtube", {"session": "20261105_130426", "clip": 1, "privacy": privacy, "confirm_public": True}, tmp_path / "out")
+        assert f"--privacy={privacy}" in argv and "--confirm-public" not in argv
+
+
+def test_a_second_copy_is_only_asked_for_with_again_true(tmp_path):
+    make_session(tmp_path)
+    base = {"session": "20261105_130426", "clip": 1}
+    assert "--again" not in c.build_command("youtube", base, tmp_path / "out")
+    assert "--again" in c.build_command("youtube", {**base, "again": True}, tmp_path / "out")
+    assert parse(c.build_command("youtube", {**base, "again": True}, tmp_path / "out")).again is True
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{}, {"clip": 0}, {"clip": -1}, {"clip": "x"}, {"clip": 1.5}, {"clip": 100000}, {"clip": 1, "privacy": "everyone"}, {"clip": 1, "privacy": ""}, {"clip": 1, "privacy": ["public"]},
+     {"clip": 1, "privacy": "--help"}, {"clip": 1, "privacy": "private --confirm-public"}],
+)
+def test_a_youtube_job_with_odd_values_is_refused_before_it_is_built(tmp_path, params):
+    make_session(tmp_path)
+    try:
+        argv = c.build_command("youtube", {"session": "20261105_130426", **params}, tmp_path / "out")
+    except c.RequestError:
+        return
+    # a few odd values are harmless once tidied (an empty privacy means the default): they still have to read back as private and one clip
+    args = parse(argv)
+    assert args.privacy == "private" and args.clip >= 1 and "--confirm-public" not in argv
+
+
+def test_a_youtube_job_names_a_session_that_exists_and_nothing_else(tmp_path):
+    make_session(tmp_path)
+    for bad in ("../../etc", "", None, "20261105_130426/../x", "20261106_000000"):
+        with pytest.raises(c.RequestError):
+            c.build_command("youtube", {"session": bad, "clip": 1}, tmp_path / "out")
+    # nothing in the request can name a file: the clip is a number inside that session
+    argv = c.build_command("youtube", {"session": "20261105_130426", "clip": 1, "file": "/etc/passwd", "path": "../x", "video": "/tmp/a.mp4"}, tmp_path / "out")
+    assert "/etc/passwd" not in " ".join(argv) and "../x" not in " ".join(argv) and "/tmp/a.mp4" not in " ".join(argv)

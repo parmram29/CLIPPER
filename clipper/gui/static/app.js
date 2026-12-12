@@ -219,13 +219,14 @@
 
   // Google's sign-in opens in its own window (opened here, inside the click, so the browser allows it) and this page waits for the
   // connection to show up. If the browser blocks the window, this tab goes to Google and Google's answer comes back to CLIPPER.
-  // Returns the new status, null if it never finished, or undefined if this tab went to Google.
-  async function connectGoogle(active) {
+  // Returns the new status, null if it never finished, or undefined if this tab went to Google. `service` is "google" (Google Drive) or
+  // "youtube": each has its own connect and status address, and its own saved sign-in.
+  async function connectGoogle(active, service = "google") {
     const popup = window.open("", "clipper-google");
     if (popup) popup.opener = null;
     let address;
     try {
-      address = (await api.post("/api/google/connect")).url;
+      address = (await api.post(`/api/${service}/connect`)).url;
     } catch (e) {
       if (popup) popup.close();
       throw e;
@@ -239,7 +240,7 @@
       await new Promise((resolve) => setTimeout(resolve, 2000));
       if (!active()) break;
       try {
-        const status = await api.get("/api/google/status");
+        const status = await api.get(`/api/${service}/status`);
         if (status.connected) return status;
       } catch (e) {
         /* try again */
@@ -721,6 +722,7 @@
           api.post("/api/open", { what: "export", session: snap.session }).catch(() => {});
         }
         if (snap.session) {
+          if (snap.kind === "youtube") toast("Sent to YouTube. The link is under the clip.");
           location.replace(`#/session/${snap.session}`);
           return;
         }
@@ -817,9 +819,80 @@
     return h("span", { class: "chip" + (role === "trend" ? " good" : ""), title: TAG_ROLES[role] || null }, `#${tag}`);
   }
 
+  // The words CLIPPER would send to YouTube for this clip: shown here to copy, and sent only by the button under them.
+  function shortsRows(post) {
+    return h("div", {},
+      h("div", { class: "group" }, "For YouTube Shorts"),
+      copyRow("Shorts title", post.title),
+      copyRow("Shorts description", post.description),
+      post.tags.length ? copyRow("Shorts tags", post.tags.join(", ")) : null);
+  }
+
+  const PRIVACY_CHOICES = [
+    ["private", "Private: only you"],
+    ["unlisted", "Unlisted: anyone with the link"],
+    ["public", "Public: everyone"],
+  ];
+  const PRIVACY_NOTES = {
+    private: "Only you can watch it until you change that in YouTube Studio. Your subscribers aren't sent a notification.",
+    unlisted: "Anyone who has the link can watch it. It isn't shown on your channel. Your subscribers aren't sent a notification.",
+    public: "Everyone can watch it straight away, so read the title and description above first. Your subscribers aren't sent a notification.",
+  };
+
+  // "Publish to YouTube" under a made clip. Private unless the person picks otherwise (the choice is never remembered), public takes a
+  // second click, and a clip that is already on the channel needs an explicit "send another copy".
+  function publishBlock(pick, sessionId) {
+    const youtube = (info && info.youtube) || {};
+    const sent = pick.youtube;
+    const heading = h("div", { class: "group" }, "Publish to YouTube");
+    if (!youtube.connected) {
+      return h("div", { class: "mt" }, heading, h("p", { class: "small muted" },
+        youtube.configured ? "YouTube isn't connected yet. " : "YouTube isn't set up yet. ", h("a", { href: "#/setup" }, "Open Setup"),
+        " to connect it, and clips can be sent to your channel from here."));
+    }
+    const select = h("select", { id: `privacy-${pick.number}`, class: "compact", "aria-label": "Who can watch it on YouTube" },
+      PRIVACY_CHOICES.map(([value, text]) => h("option", { value }, text)));
+    const note = h("p", { class: "small muted mt-s" }, PRIVACY_NOTES.private);
+    const slot = h("span", {});
+    async function send(privacy) {
+      const body = { kind: "youtube", session: sessionId, clip: pick.number, privacy };
+      if (privacy === "public") body.confirm_public = true; // only ever set here, by the second click on a button that says "publicly"
+      if (sent) body.again = true;
+      try {
+        const { id } = await api.post("/api/jobs", body);
+        location.hash = `#/job/${id}`;
+      } catch (e) {
+        toast(e.message);
+      }
+    }
+    function drawButton() {
+      const privacy = select.value;
+      note.textContent = PRIVACY_NOTES[privacy];
+      const button = sent || privacy === "public"
+        ? twoStep(sent ? "Send another copy" : "Post publicly", privacy === "public" ? "Click again to post publicly" : "Click again to send another copy", () => send(privacy))
+        : h("button", { class: "btn primary small", type: "button", onclick: () => send(privacy) }, "Send to YouTube");
+      if (info && info.busy) {
+        button.disabled = true;
+        button.title = "Another job is running. Wait for it to finish.";
+      }
+      fill(slot, button);
+    }
+    select.addEventListener("change", drawButton);
+    drawButton();
+    return h("div", { class: "mt" }, heading,
+      sent ? h("div", { class: "notice good" },
+        h("strong", {}, sent.privacy ? `On your channel as ${sent.privacy}` : "On your channel"),
+        sent.uploaded_at ? `Sent ${fmtDate(sent.uploaded_at)}. ` : "",
+        h("a", { href: sent.url, target: "_blank", rel: "noopener noreferrer" }, "Watch it ↗"), " · ",
+        h("a", { href: sent.studio_url, target: "_blank", rel: "noopener noreferrer" }, "Edit it in YouTube Studio ↗")) : null,
+      sent ? h("p", { class: "small muted" }, "Sending it again puts a second copy on your channel.") : null,
+      h("div", { class: "actions" }, h("label", { class: "small", for: select.id }, "Who can watch it"), select, slot),
+      note);
+  }
+
   function socialBlock(pick) {
     const copy = pick.social;
-    if (!copy) return h("p", { class: "muted small" }, "No caption written for this clip yet.");
+    if (!copy) return h("div", {}, h("p", { class: "muted small" }, "No caption written for this clip yet."), pick.shorts ? shortsRows(pick.shorts) : null);
     const tags = copy.hashtags.map((t) => `#${t}`);
     const tagLine = tags.join(" ");
     const variants = copy.variants.length ? copy.variants : copy.caption ? [{ style: "caption", caption: copy.caption }] : [];
@@ -830,10 +903,11 @@
         h("div", { class: "text" }, h("span", { class: "lbl" }, "Hashtags"), h("div", { class: "hashtags" }, copy.hashtags.map((t) => tagChip(t, copy)))),
         h("button", { class: "btn small", type: "button", onclick: () => copyText(tagLine, "Hashtags copied") }, "Copy hashtags")) : null,
       copy.pinned_comment ? copyRow("Pinned comment", copy.pinned_comment) : null,
-      copy.keywords.length ? h("p", { class: "small muted" }, "Search words: ", copy.keywords.join(", ")) : null);
+      copy.keywords.length ? h("p", { class: "small muted" }, "Search words: ", copy.keywords.join(", ")) : null,
+      pick.shorts ? shortsRows(pick.shorts) : null);
   }
 
-  function pickCard(pick, rank, selection, onSelect) {
+  function pickCard(pick, rank, selection, onSelect, publish) {
     const chips = h("div", { class: "chips" },
       pick.category ? h("span", { class: "chip" }, pick.category) : null,
       pick.drama !== null ? h("span", { class: "chip " + (pick.drama >= 6 ? "good" : "plain"), title: pick.drama_why || "" }, `drama ${pick.drama}/10`) : null,
@@ -846,7 +920,7 @@
           pick.hook ? h("div", { class: "hook" }, `“${pick.hook}”`) : null),
         pick.rendered ? h("span", { class: "chip good" }, "made") : h("label", { class: "check" }, checkbox, h("span", {}, "Make this one"))),
       chips,
-      pick.rendered ? socialBlock(pick) : h("p", { class: "muted small mt-s" }, pick.description || ""));
+      pick.rendered ? h("div", {}, socialBlock(pick), publish ? publish(pick) : null) : h("p", { class: "muted small mt-s" }, pick.description || ""));
     const card = h("article", { class: "card pick" + (pick.rendered ? " has-video" : "") });
     if (pick.rendered) card.append(h("video", { class: "clip", controls: true, preload: "metadata", playsinline: true, src: pick.video, "aria-label": `Clip: ${pick.title}` }));
     card.append(body);
@@ -909,7 +983,7 @@
         if (on) selection.add(number);
         else selection.delete(number);
         refreshMakeButton();
-      });
+      }, (clip) => publishBlock(clip, id));
     }));
 
     fill(view, h("div", {},
@@ -1197,6 +1271,50 @@
       h("div", { class: "actions mt" }, save));
   }
 
+  // The Connect button of a Google card: opens Google's sign-in, waits for it, then says so and redraws the page.
+  // `service` is "google" (Google Drive) or "youtube"; `problem` is the card's line for what went wrong.
+  function connectButton(service, label, connectedText, problem, refresh) {
+    const button = h("button", { class: "btn primary", type: "button" }, label);
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      button.textContent = "Finish in the Google window…";
+      let waiting = true;
+      const stop = () => { waiting = false; };
+      window.addEventListener("hashchange", stop, { once: true });
+      try {
+        const status = await connectGoogle(() => waiting, service);
+        if (status === undefined) return;
+        if (status) {
+          toast(connectedText);
+          refresh();
+          return;
+        }
+        problem.textContent = "That didn't finish. Try connecting again.";
+        problem.hidden = false;
+      } catch (e) {
+        problem.textContent = e.message;
+        problem.hidden = false;
+      }
+      button.disabled = false;
+      button.textContent = label;
+    });
+    return button;
+  }
+
+  function disconnectButton(service, refresh) {
+    const button = h("button", { class: "btn", type: "button" }, "Disconnect");
+    button.addEventListener("click", async () => {
+      try {
+        const result = await api.post(`/api/${service}/disconnect`);
+        toast(result.message || "Disconnected");
+        refresh();
+      } catch (e) {
+        toast(e.message);
+      }
+    });
+    return button;
+  }
+
   function googleCard(refresh) {
     const problem = problemLine();
     const connectProblem = problemLine();
@@ -1213,46 +1331,14 @@
       if (secretField.value.trim()) changes.CLIPPER_GOOGLE_CLIENT_SECRET = secretField.value.trim();
       if (await saveSettings(changes, problem, save)) refresh();
     });
-    const connectButton = h("button", { class: "btn primary", type: "button" }, "Connect Google Drive");
-    connectButton.addEventListener("click", async () => {
-      connectButton.disabled = true;
-      connectButton.textContent = "Finish in the Google window…";
-      let waiting = true;
-      const stop = () => { waiting = false; };
-      window.addEventListener("hashchange", stop, { once: true });
-      try {
-        const status = await connectGoogle(() => waiting);
-        if (status === undefined) return;
-        if (status) {
-          toast("Google Drive is connected");
-          refresh();
-          return;
-        }
-        connectProblem.textContent = "That didn't finish. Try connecting again.";
-        connectProblem.hidden = false;
-      } catch (e) {
-        connectProblem.textContent = e.message;
-        connectProblem.hidden = false;
-      }
-      connectButton.disabled = false;
-      connectButton.textContent = "Connect Google Drive";
-    });
-    const disconnect = h("button", { class: "btn", type: "button" }, "Disconnect");
-    disconnect.addEventListener("click", async () => {
-      try {
-        const result = await api.post("/api/google/disconnect");
-        toast(result.message || "Disconnected");
-        refresh();
-      } catch (e) {
-        toast(e.message);
-      }
-    });
+    const connect = connectButton("google", "Connect Google Drive", "Google Drive is connected", connectProblem, refresh);
+    const disconnect = disconnectButton("google", refresh);
     return h("div", { class: "card" },
       h("div", { class: "actions spread" }, h("h2", {}, "Google Drive"),
         google.connected ? h("span", { class: "chip good" }, google.email ? `Connected as ${google.email}` : "Connected")
           : h("span", { class: "chip warn" }, google.configured ? "Not connected" : "Not set up")),
       h("p", { class: "muted" }, "Pick long videos from your Google Drive instead of uploading them. CLIPPER only asks to view your files: it can't change or delete anything. It talks to Google from this computer, and the sign-in is kept in a private file in the CLIPPER folder."),
-      h("div", { class: "actions" }, google.connected ? disconnect : google.configured ? connectButton : null),
+      h("div", { class: "actions" }, google.connected ? disconnect : google.configured ? connect : null),
       connectProblem,
       h("details", { class: "more", open: !google.configured },
         h("summary", {}, google.configured ? "My Google client ID and secret" : "One-time setup (about five minutes)"),
@@ -1267,6 +1353,33 @@
         h("label", { class: "field mt-s", for: "g-secret" }, "Client secret"), secretField, fromComputerNote("CLIPPER_GOOGLE_CLIENT_SECRET"),
         problem,
         h("div", { class: "actions mt" }, save)));
+  }
+
+  // Publishing to the person's own YouTube channel. It shares the Google Drive card's client ID and secret (one Google Cloud project),
+  // but has its own permission and its own sign-in, so each can be connected and removed on its own.
+  function youtubeCard(refresh) {
+    const connectProblem = problemLine();
+    const youtube = (info && info.youtube) || {};
+    const google = (info && info.google) || {};
+    const connect = connectButton("youtube", "Connect YouTube", "YouTube is connected", connectProblem, refresh);
+    const disconnect = disconnectButton("youtube", refresh);
+    return h("div", { class: "card" },
+      h("div", { class: "actions spread" }, h("h2", {}, "YouTube Shorts"),
+        youtube.connected ? h("span", { class: "chip good" }, "Connected")
+          : h("span", { class: "chip warn" }, youtube.configured ? "Not connected" : "Not set up")),
+      h("p", { class: "muted" }, "Send a finished clip to your own YouTube channel from the clip's page. Nothing is posted until you press the button on a clip, and it goes up as Private unless you choose otherwise, so you can look it over in YouTube Studio first. CLIPPER asks only for the permission to upload. Google's page words that as “Manage your YouTube videos”, and CLIPPER uses it for nothing but sending the clip you pick. The sign-in is kept in a private file in the CLIPPER folder."),
+      h("div", { class: "actions" }, youtube.connected ? disconnect : youtube.configured ? connect : null),
+      connectProblem,
+      !youtube.configured ? h("div", { class: "notice warn mt-s" }, h("strong", {}, "Set up Google first"),
+        "YouTube uses the same Client ID and secret as Google Drive. Fill them in on the Google Drive card above, then come back here.") : null,
+      h("details", { class: "more", open: !youtube.connected && !!google.configured },
+        h("summary", {}, "One-time setup (a few minutes)"),
+        h("ol", { class: "steps-list" },
+          h("li", {}, "In the same Google project you used for Google Drive (console.cloud.google.com), open APIs & Services, then Library, and turn on “YouTube Data API v3”."),
+          h("li", {}, "Open the OAuth consent screen and check that the Google account that owns your channel is listed under “Test users”."),
+          h("li", {}, "Nothing to copy: the Client ID and secret on the Google Drive card are used."),
+          h("li", {}, "Press Connect YouTube and allow the upload permission. Google will say the app isn't verified, which is expected for your own app: choose Advanced, then Continue.")),
+        h("p", { class: "small muted" }, "Google lets a project upload up to 100 videos a day by default, which is plenty. If YouTube refuses an upload, CLIPPER shows the reason in plain words.")));
   }
 
   function videosCard(refresh) {
@@ -1374,6 +1487,7 @@
       claudeCard(refresh),
       listeningCard(refresh),
       googleCard(refresh),
+      youtubeCard(refresh),
       videosCard(refresh),
       trendCard,
       h("div", { class: "card help" },

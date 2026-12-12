@@ -170,6 +170,7 @@ class ClipperServer(ThreadingHTTPServer):
         self.uploads = uploads.Uploader(self.out_dir / "uploads")
         self.uploads.sweep()
         self.google = google_link.GoogleLink(self.project_dir, lambda: _env_with_dotenv(self.project_dir))
+        self.youtube = google_link.GoogleLink(self.project_dir, lambda: _env_with_dotenv(self.project_dir), oauth.YOUTUBE)
         super().__init__(("127.0.0.1", port), Handler)
         self.port = self.server_address[1]
         self.allowed_hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
@@ -382,6 +383,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, self.server.google.status())
         if path == "/api/google/files":
             return self._google_files(query)
+        if path == "/api/youtube/status":
+            return self._json(200, self.server.youtube.status())
         if path == "/api/uploads":
             return self._json(200, {"uploads": self.server.uploads.listing(self.server.out_dir / "sessions")})
         if match := RE_SESSION.fullmatch(path):
@@ -422,6 +425,7 @@ class Handler(BaseHTTPRequestHandler):
             "ai": ai,
             "stt": transcribe.status(env),
             "google": self.server.google.status(),
+            "youtube": self.server.youtube.status(),
             "keys": settings.describe(env),
             "presets": {"stt": settings.STT_PRESETS, "models": list(settings.CLAUDE_MODELS)},
             "cookies": {"found": cookies.is_file()},
@@ -469,9 +473,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/creator":
             return self._save_creator(body)
         if path == "/api/google/connect":
-            return self._google_connect()
+            return self._google_connect(self.server.google)
         if path == "/api/google/disconnect":
             return self._json(200, {"message": self.server.google.disconnect(), "status": self.server.google.status()})
+        if path == "/api/youtube/connect":
+            return self._google_connect(self.server.youtube)
+        if path == "/api/youtube/disconnect":
+            return self._json(200, {"message": self.server.youtube.disconnect(), "status": self.server.youtube.status()})
         if path == "/api/uploads/delete":
             return self._json(200, {"removed": self.server.uploads.remove(body.get("id"))})
         self._error(404, "Not found.")
@@ -482,7 +490,7 @@ class Handler(BaseHTTPRequestHandler):
             args = commands.build_command(kind, body, self.server.out_dir, self.server.uploads.path_for)
         except commands.RequestError as exc:
             return self._error(400, str(exc))
-        session = str(body.get("session")) if kind in ("process", "export") else None
+        session = str(body.get("session")) if kind in ("process", "export", "youtube") else None
         try:
             job = self.server.jobs.start(kind, args, session=session)
         except jobs_module.JobBusy:
@@ -539,25 +547,29 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- Google ----------------------------------------------------------------------------------------
 
-    def _google_connect(self) -> None:
+    def _google_connect(self, link: google_link.GoogleLink) -> None:
         try:
-            address = self.server.google.begin(self.server.port)
+            address = link.begin(self.server.port)
         except oauth.GoogleAuthError as exc:
             return self._error(400, str(exc))
         self._json(200, {"url": address})
 
     def _google_callback(self, query: str) -> None:
         """Where Google sends the browser after the person has said yes or no. It needs no cookie (the visit is cross-site, so the browser
-        sends none): what authorises it is the one-time ``state`` this server made when the person pressed Connect."""
+        sends none): what authorises it is the one-time ``state`` this server made when the person pressed Connect. Drive and YouTube share
+        this one address, so the ``state`` also says which of the two the sign-in was for."""
         params = {k: v[0] for k, v in parse_qs(query).items()}
+        state = params.get("state", "")
+        link = next((each for each in (self.server.google, self.server.youtube) if each.owns(state)), self.server.google)
+        label = link.service.label
         try:
-            tokens = self.server.google.finish(params)
+            tokens = link.finish(params)  # a state that belongs to neither ends here, with the same "isn't valid" as any other stray visit
         except oauth.UnknownState as exc:
             return self._callback_page(400, "That link isn't valid", str(exc))
         except oauth.GoogleAuthError as exc:
-            return self._callback_page(400, "Google Drive wasn't connected", str(exc))
+            return self._callback_page(400, f"{label} wasn't connected", str(exc))
         who = f" as {tokens.email}" if tokens.email else ""
-        self._callback_page(200, "Google Drive is connected", f"CLIPPER can now see your Drive videos{who}. You can close this tab and go back to CLIPPER.")
+        self._callback_page(200, f"{label} is connected", f"{link.service.ready}{who}. You can close this tab and go back to CLIPPER.")
 
     def _callback_page(self, status: int, title: str, message: str) -> None:
         page = (

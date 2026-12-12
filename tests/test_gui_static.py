@@ -15,6 +15,7 @@ JS = (STATIC / "app.js").read_text(encoding="utf-8")
 CSS = (STATIC / "style.css").read_text(encoding="utf-8")
 HTML = (STATIC / "index.html").read_text(encoding="utf-8")
 LAUNCHER = ROOT / "CLIPPER.command"
+PRIVACY_FIRST = re.search(r"const PRIVACY_CHOICES = \[\s*\[\"(\w+)\"", JS).group(1)
 
 
 def test_the_page_loads_only_its_own_files_and_nothing_from_the_internet():
@@ -33,6 +34,31 @@ def test_the_script_never_builds_html_from_text_or_runs_text_as_code():
 def test_nothing_is_put_on_the_page_with_the_browsers_own_replaceChildren():
     """The browser writes a missing child (null) as the word "null". fill() in app.js skips it, and is the one place that calls it."""
     assert JS.count(".replaceChildren(") == 1 and "function fill(" in JS
+
+
+def _calls_that_can_write_null(source: str) -> list[str]:
+    """The text of every append()/prepend() call (even one that runs over several lines) that has null or undefined anywhere in it."""
+    found = []
+    for opening in re.finditer(r"\.(?:append|prepend)\(", source):
+        depth, i = 1, opening.end()
+        while i < len(source) and depth:
+            depth += (source[i] == "(") - (source[i] == ")")
+            i += 1
+        arguments = source[opening.end() : i - 1]
+        if re.search(r"\bnull\b|\bundefined\b", arguments):
+            found.append(" ".join(arguments.split())[:100])
+    return found
+
+
+def test_a_missing_child_is_never_handed_to_append_or_prepend():
+    """append() and prepend() write null as the word "null" (a screenshot of the publish block showed it). h() and fill() skip it."""
+    assert _calls_that_can_write_null(JS) == []
+
+
+def test_the_check_for_null_children_does_catch_the_bug_it_was_written_for():
+    bug = 'box.append(\n  sent ? h("p", {}, "again") : null,\n  h("div", {}, "x"));\nbox.append(h("p", {}, "fine"));'
+    assert len(_calls_that_can_write_null(bug)) == 1
+    assert _calls_that_can_write_null('parent.prepend(h("div", {}, "x"), other);') == []
 
 
 def test_the_page_never_needs_an_inline_style_which_the_security_policy_forbids():
@@ -142,6 +168,37 @@ def test_every_address_the_page_calls_is_one_the_server_answers():
     assert called, "the page calls no addresses at all?"
     for address in sorted(called):
         assert f'"{address}"' in server_source, f"the page calls {address} but the server has no route for it"
+
+
+def test_the_addresses_built_for_each_google_service_exist_on_the_server():
+    server_source = (ROOT / "clipper" / "gui" / "server.py").read_text(encoding="utf-8")
+    services = set(re.findall(r'(?:connectButton|disconnectButton)\("(\w+)"', JS)) | set(re.findall(r'connectGoogle\([^)]*,\s*"(\w+)"\)', JS))
+    assert services == {"google", "youtube"}, services
+    for service in services:
+        for verb in ("connect", "status", "disconnect"):
+            assert f'"/api/{service}/{verb}"' in server_source, f"the page can call /api/{service}/{verb} but the server has no route for it"
+
+
+def test_the_setup_page_has_a_youtube_card_after_the_google_drive_card():
+    cards = JS[JS.index("fill(view, h(\"div\", {},\n      h(\"h1\", {}, \"Is everything ready?\")"):]
+    assert cards.index("googleCard(refresh)") < cards.index("youtubeCard(refresh)") < cards.index("videosCard(refresh)")
+
+
+def test_publishing_defaults_to_private_and_only_the_public_button_can_confirm():
+    """The page is the only thing that can say "I meant public", so what it sends is pinned here (the server side is in test_gui_youtube.py)."""
+    assert PRIVACY_FIRST == "private"
+    assert JS.count("confirm_public") == 1
+    assert re.search(r'if \(privacy === "public"\) body\.confirm_public = true;', JS)
+    assert JS.count('kind: "youtube"') == 1  # one place starts an upload: the button under a made clip
+    assert re.search(r"if \(sent\) body\.again = true;", JS)  # a second copy only for a clip that is already on the channel
+    publish = JS[JS.index("function publishBlock("):JS.index("function socialBlock(")]
+    assert 'sent || privacy === "public"' in publish and "twoStep(" in publish  # public, and a second copy, both take a second click
+
+
+def test_the_choice_of_who_can_watch_is_never_remembered_between_visits():
+    for line in JS.splitlines():
+        if "localStorage" in line or "sessionStorage" in line:
+            assert "privacy" not in line.lower() and "youtube" not in line.lower(), line
 
 
 def test_the_plan_page_is_in_the_menu_and_has_a_route_and_talks_to_the_profile_address():

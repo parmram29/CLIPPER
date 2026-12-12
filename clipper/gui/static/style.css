@@ -95,6 +95,7 @@ input[type="url"], input[type="text"], input[type="search"], input[type="passwor
   font: inherit; color: var(--text); background: var(--bg); border: 2px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0;
 }
 input[type="url"]:focus, input[type="text"]:focus, input[type="search"]:focus, input[type="password"]:focus, select:focus { border-color: var(--accent); outline: none; }
+select.compact { padding: 7px 12px; font-size: 0.875rem; border-radius: 10px; }
 .bigfield { font-size: 1.1rem; }
 label.field { display: block; font-weight: 600; margin-bottom: 6px; }
 .field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-top: 18px; }
@@ -214,7 +215,7 @@ pre.log {
 .hook { font-style: italic; color: var(--muted); margin: 4px 0 8px; }
 video.clip { width: 100%; max-width: 230px; aspect-ratio: 9 / 16; background: #000; border-radius: 14px; display: block; }
 .copyrow { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0; }
-.copyrow .text { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; word-break: break-word; }
+.copyrow .text { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; word-break: break-word; white-space: pre-wrap; }
 .copyrow .lbl { display: block; font-size: 0.75rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
 .hashtags { display: flex; flex-wrap: wrap; gap: 6px; }
 

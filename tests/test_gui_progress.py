@@ -116,6 +116,9 @@ PIPELINE_MESSAGES = [
     ("clipper/cli.py", "Clip {k}/{total} failed:"),
     ("clipper/cli.py", "Exported {len(result.clips)} clip(s) to:"),
     ("clipper/cli.py", "Clip {index + 1}: {copy['title']}"),
+    ("clipper/youtube.py", 'YouTube: uploading "'),
+    ("clipper/youtube.py", "YouTube: {percent}% ("),
+    ("clipper/youtube.py", "YouTube: uploaded {upload.url}"),
 ]
 
 
@@ -145,3 +148,47 @@ def test_a_download_that_carries_on_never_moves_the_bar_backwards():
 def test_a_video_already_downloaded_goes_straight_on():
     lines = ["Google Drive: 'a.mp4' is already on this computer", "Video file: a.mp4 (1 h 30 min, 1920x1080)", "Transcribing 1/3 parts"]
     assert progress.summarize(lines, "find")["headline"] == "Listening to the video: part 2 of 3…"
+
+
+# --- sending a clip to YouTube -------------------------------------------------------------------------------------------------
+
+YOUTUBE_LINES = [
+    'YouTube: uploading "He did not see that coming" (24.0 MB) as private...',
+    "YouTube: 25% (6.0 MB of 24.0 MB)",
+    "YouTube: 50% (12.0 MB of 24.0 MB)",
+    "YouTube: 100% (24.0 MB of 24.0 MB)",
+    "YouTube: uploaded https://www.youtube.com/watch?v=abc123",
+]
+
+
+def test_sending_a_clip_to_youtube_moves_the_bar_and_says_what_is_happening():
+    views = [progress.summarize(YOUTUBE_LINES[: i + 1], "youtube") for i in range(len(YOUTUBE_LINES))]
+    assert [v["percent"] for v in views] == [0, 25, 50, 100, 100]
+    assert [v["headline"] for v in views] == [
+        "Sending the clip to YouTube…",
+        "Sending the clip to YouTube: 25%…",
+        "Sending the clip to YouTube: 50%…",
+        "Sending the clip to YouTube: 100%…",
+        "Uploaded to YouTube.",
+    ]
+    assert [[s["state"] for s in v["steps"]] for v in views] == [["active"], ["active"], ["active"], ["done"], ["done"]]
+    assert [s["label"] for s in views[0]["steps"]] == ["Sending the clip to YouTube"]
+
+
+def test_nothing_is_shown_as_sent_before_the_upload_has_started():
+    view = progress.summarize([], "youtube")
+    assert view["percent"] == 0 and [s["state"] for s in view["steps"]] == ["todo"]
+    assert progress.summarize(["Session directory: x", "Clip 1: a title"], "youtube")["percent"] == 0
+
+
+def test_an_upload_that_carries_on_after_a_hiccup_never_moves_the_bar_backwards():
+    lines = YOUTUBE_LINES[:3] + ["YouTube: 20% (4.8 MB of 24.0 MB)", "YouTube: 60% (14.4 MB of 24.0 MB)"]
+    percents = [progress.summarize(lines[: i + 1], "youtube")["percent"] for i in range(len(lines))]
+    assert percents == [0, 25, 50, 50, 60]
+
+
+def test_the_youtube_lines_mean_nothing_to_a_job_that_is_not_sending_a_clip():
+    # A run that finds and makes clips has no upload step, so a stray YouTube line cannot add to its bar.
+    assert progress.summarize(YOUTUBE_LINES, "run")["percent"] == 0
+    assert [s["key"] for s in progress.summarize(YOUTUBE_LINES, "run")["steps"]] == ["captions", "moments", "clips", "words", "export"]
+
