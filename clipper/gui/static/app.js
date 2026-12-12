@@ -675,8 +675,8 @@
 
     const title = h("h2", {}, "Working on it…");
     const headline = h("div", { class: "headline", "aria-live": "polite" }, "Starting…");
-    const fill = h("div", { class: "fill" });
-    const bar = h("div", { class: "bar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-label": "Progress" }, fill);
+    const barFill = h("div", { class: "fill" });
+    const bar = h("div", { class: "bar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-label": "Progress" }, barFill);
     const steps = h("ul", { class: "steps" });
     const live = h("div", { class: "live" });
     const log = h("pre", { class: "log" });
@@ -698,8 +698,8 @@
     function drawProgress(snap) {
       const p = snap.progress;
       headline.textContent = p.headline;
-      fill.style.width = `${p.percent}%`;
-      fill.classList.toggle("pulse", snap.status === "running");
+      barFill.style.width = `${p.percent}%`;
+      barFill.classList.toggle("pulse", snap.status === "running");
       bar.setAttribute("aria-valuenow", String(p.percent));
       fill(steps, ...p.steps.map((s) =>
         h("li", { class: s.state }, h("span", { class: "mark", "aria-hidden": "true" }, s.state === "done" ? "✓" : s.state === "active" ? "•" : ""), s.label)));
@@ -725,7 +725,7 @@
           return;
         }
         title.textContent = "Finished";
-        fill.style.width = "100%";
+        barFill.style.width = "100%";
         return;
       }
       if (snap.status === "cancelled") {

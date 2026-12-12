@@ -48,6 +48,40 @@ def test_every_class_the_script_uses_has_a_style():
     assert missing == [], f"classes used in app.js with no rule in style.css: {missing}"
 
 
+def _names_that_hide_a_helper(source: str) -> list[tuple[int, str]]:
+    """Every place inside a function that declares a name the page's own top-level helpers already use (fill, h, api, toast, ...)."""
+    helpers = set(re.findall(r"^  (?:async )?function (\w+)\(", source, re.MULTILINE)) | set(re.findall(r"^  const (\w+) = ", source, re.MULTILINE))
+    found = []
+    for number, line in enumerate(source.splitlines(), 1):
+        if not line.startswith("    "):  # the helpers themselves sit two spaces in, so only deeper lines are inside a function
+            continue
+        declared = re.findall(r"\b(?:const|let|var|function)\s+(\w+)", line)
+        for group in re.findall(r"\b(?:const|let|var)\s*[{\[]([^}\]]*)[}\]]\s*=", line):  # const { key: local, other } = ...
+            for part in group.split(","):
+                local = part.split(":")[-1].split("=")[0].strip()  # the name after the colon is the one that gets declared
+                declared += re.findall(r"^\w+$", local)
+        for parameters in re.findall(r"function\s*\w*\s*\(([^)]*)\)", line) + re.findall(r"\(([^()]*)\)\s*=>", line):
+            declared += [re.split(r"[=\s]", part.strip().lstrip("{[.").rstrip("}]"))[0] for part in parameters.split(",") if part.strip()]
+        declared += re.findall(r"(?<![\w.)\]])(\w+)\s*=>", line)  # a single parameter without brackets: (x) was handled above, x => ... here
+        found += [(number, name) for name in dict.fromkeys(declared) if name in helpers]
+    return found
+
+
+def test_no_local_name_hides_one_of_the_pages_own_helpers():
+    """A local `const fill = ...` (the progress bar) once hid the fill() helper, so every job screen died with "fill is not a function".
+    Nothing else noticed: the script only ever runs in a browser."""
+    assert _names_that_hide_a_helper(JS) == []
+
+
+def test_the_check_for_hidden_helpers_does_catch_the_bug_it_was_written_for():
+    sample = (
+        "(() => {\n  function fill(parent, ...kids) {}\n  const api = {};\n"
+        "  function jobView(id) {\n    const fill = h(\"div\");\n    fill(view, card);\n    const go = (api) => 1;\n    const { api: x, fill: y } = z;\n  }\n})();\n"
+    )
+    assert [name for _, name in _names_that_hide_a_helper(sample)] == ["fill", "api"]
+    assert _names_that_hide_a_helper("(() => {\n  function fill() {}\n  function f() {\n    const barFill = 1;\n    fill(barFill);\n  }\n})();\n") == []
+
+
 @pytest.mark.skipif(not shutil.which("node"), reason="node isn't installed here; the script is also checked in a real browser by hand")
 def test_the_script_is_valid_javascript():
     done = subprocess.run(["node", "--check", str(STATIC / "app.js")], capture_output=True, text=True)
