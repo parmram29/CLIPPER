@@ -1315,6 +1315,11 @@
     return button;
   }
 
+  // Where the one-time setup happens. A link, because "go to Google Cloud" does not say where that is.
+  function cloudConsoleLink() {
+    return h("a", { href: "https://console.cloud.google.com/", target: "_blank", rel: "noopener noreferrer" }, "console.cloud.google.com ↗");
+  }
+
   function googleCard(refresh) {
     const problem = problemLine();
     const connectProblem = problemLine();
@@ -1342,9 +1347,10 @@
       connectProblem,
       h("details", { class: "more", open: !google.configured },
         h("summary", {}, google.configured ? "My Google client ID and secret" : "One-time setup (about five minutes)"),
+        h("p", { class: "small muted" }, "Why you need this: Google lets a program sign in to an account only if the program is registered with Google first. CLIPPER runs on your own computer, so you register your own private copy, and these steps do that. The same setup serves Google Drive and YouTube. CLIPPER never sees your Google password."),
         h("ol", { class: "steps-list" },
-          h("li", {}, "Go to console.cloud.google.com and make a project (any name)."),
-          h("li", {}, "Open APIs & Services, then Library, and turn on “Google Drive API”."),
+          h("li", {}, "Go to ", cloudConsoleLink(), ", sign in with your Google account, and make a project (any name)."),
+          h("li", {}, "Open APIs & Services, then Library, and turn on “Google Drive API” (to pick videos from Drive) and “YouTube Data API v3” (to send clips to YouTube). Turn on only the one you want if you only want one."),
           h("li", {}, "Open the OAuth consent screen. Choose “External”, fill in the app name and your email, and under “Test users” add your own Google address (and a friend's, if they'll use it too)."),
           h("li", {}, "Open Credentials, then Create credentials, then OAuth client ID. For the type choose “Desktop app”."),
           h("li", {}, "Copy the client ID and the client secret into the boxes below."),
@@ -1371,11 +1377,11 @@
       h("div", { class: "actions" }, youtube.connected ? disconnect : youtube.configured ? connect : null),
       connectProblem,
       !youtube.configured ? h("div", { class: "notice warn mt-s" }, h("strong", {}, "Set up Google first"),
-        "YouTube uses the same Client ID and secret as Google Drive. Fill them in on the Google Drive card above, then come back here.") : null,
+        "YouTube uses the same Client ID and secret as Google Drive, so there is one setup for both. Follow the steps on the Google Drive card above (you only need “YouTube Data API v3” in its step 2), then come back here.") : null,
       h("details", { class: "more", open: !youtube.connected && !!google.configured },
         h("summary", {}, "One-time setup (a few minutes)"),
         h("ol", { class: "steps-list" },
-          h("li", {}, "In the same Google project you used for Google Drive (console.cloud.google.com), open APIs & Services, then Library, and turn on “YouTube Data API v3”."),
+          h("li", {}, "In the Google project you made for the Client ID (", cloudConsoleLink(), "), open APIs & Services, then Library, and turn on “YouTube Data API v3”."),
           h("li", {}, "Open the OAuth consent screen and check that the Google account that owns your channel is listed under “Test users”."),
           h("li", {}, "Nothing to copy: the Client ID and secret on the Google Drive card are used."),
           h("li", {}, "Press Connect YouTube and allow the upload permission. Google will say the app isn't verified, which is expected for your own app: choose Advanced, then Continue.")),

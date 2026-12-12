@@ -184,6 +184,17 @@ def test_the_setup_page_has_a_youtube_card_after_the_google_drive_card():
     assert cards.index("googleCard(refresh)") < cards.index("youtubeCard(refresh)") < cards.index("videosCard(refresh)")
 
 
+def test_the_google_setup_says_where_to_go_and_why_and_serves_both_google_features():
+    """"Go to Google Cloud" left a first-time user asking where that is and why they need it at all."""
+    cards = JS[JS.index("function cloudConsoleLink("):JS.index("function videosCard(")]
+    assert 'href: "https://console.cloud.google.com/"' in cards
+    assert 'rel: "noopener noreferrer"' in cards and 'target: "_blank"' in cards  # outside links never get the page's window
+    assert len(re.findall(r"(?<!function )cloudConsoleLink\(\)", cards)) == 2  # the Drive steps and the YouTube steps both link to it
+    assert "Why you need this" in cards and "registered with Google" in cards
+    assert "“Google Drive API”" in cards and "“YouTube Data API v3”" in cards  # one setup, both APIs
+    assert "Follow the steps on the Google Drive card above" in cards  # someone who only wants YouTube is told where the steps are
+
+
 def test_publishing_defaults_to_private_and_only_the_public_button_can_confirm():
     """The page is the only thing that can say "I meant public", so what it sends is pinned here (the server side is in test_gui_youtube.py)."""
     assert PRIVACY_FIRST == "private"

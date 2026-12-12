@@ -141,10 +141,10 @@ The settings, all optional (full descriptions in `.env.example`): `CLIPPER_STT` 
 
 ### Google Drive (optional)
 
-Only needed if your recordings live in Drive. CLIPPER signs in the way Google documents for programs that run on your own computer (an OAuth "Desktop app" client, PKCE, a redirect back to `127.0.0.1`) and asks only to **view** your files (`drive.readonly`): it can't change or delete anything. It never sees your Google password, and the sign-in is kept in `.clipper/google_token.json`, readable only by you. You make the client once, about five minutes:
+Only needed if your recordings live in Drive, or if you want to send clips to YouTube (the setup below serves both). **Why you need a Google Cloud project at all:** Google lets a program sign in to an account only if the program is registered with Google first. CLIPPER runs on your own computer, so you register your own private copy (that is all these steps do). CLIPPER signs in the way Google documents for programs that run on your own computer (an OAuth "Desktop app" client, PKCE, a redirect back to `127.0.0.1`) and asks only to **view** your files (`drive.readonly`): it can't change or delete anything. It never sees your Google password, and the sign-in is kept in `.clipper/google_token.json`, readable only by you. You make the client once, about five minutes:
 
 1. Go to [console.cloud.google.com](https://console.cloud.google.com) and make a project (any name).
-2. APIs & Services, then Library: turn on **Google Drive API**.
+2. APIs & Services, then Library: turn on **Google Drive API** (to pick videos from Drive) and **YouTube Data API v3** (to send clips to YouTube). Turn on only the one you want if you only want one.
 3. OAuth consent screen: choose **External**, fill in the app name and your email, and under **Test users** add your own Google address (and a friend's, if they'll use it too).
 4. Credentials, then Create credentials, then **OAuth client ID**, type **Desktop app**.
 5. Put the client ID and secret in the app's **Setup** page (or `.env`: `CLIPPER_GOOGLE_CLIENT_ID` and `CLIPPER_GOOGLE_CLIENT_SECRET`).
@@ -158,7 +158,7 @@ Only needed if your recordings live in Drive. CLIPPER signs in the way Google do
 
 Every clip CLIPPER makes is vertical and 58 to 120 seconds, and each one comes with a ready-made **YouTube Shorts title, description and tags** (copy buttons in the app, or `clipper youtube preview`). That needs no setup. If you also want CLIPPER to **send** the clip to your own channel, connect YouTube once:
 
-1. Use the same Google project as for Google Drive (or make one the same way). APIs & Services, then Library: turn on **YouTube Data API v3**.
+1. Make the Google project and the client ID as in the Google Drive steps above (steps 1 to 5; in step 2 turn on **YouTube Data API v3**, and the Drive API too only if you want Drive). If you already did that for Drive, open APIs & Services, then Library, in the same project and turn on **YouTube Data API v3**.
 2. On the OAuth consent screen, check that the Google account that owns your channel is under **Test users**. The same client ID and secret are used: there is nothing new to copy.
 3. Press **Connect YouTube** on the app's Setup page, or run `clipper youtube login`. Google words the permission "Manage your YouTube videos". CLIPPER asks only for that one permission (`youtube.upload`), and the only YouTube call it makes with it is the upload (a test checks that).
 4. Under a made clip, choose who can watch it and press **Send to YouTube**, or run `clipper youtube upload out/sessions/<session> --clip 1`.
