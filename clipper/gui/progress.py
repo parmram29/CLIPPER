@@ -16,6 +16,8 @@ from .commands import SESSION_ID
 
 SESSION_SAVED = re.compile(r"Session data saved to: (.+)[/\\]session_data\.json\s*$")
 WINDOW = re.compile(r"Window (\d+)/(\d+):")
+LISTENING = re.compile(r"Transcribing (\d+)/(\d+) parts")
+DRIVE_PERCENT = re.compile(r"Google Drive: (\d+)%")
 FOUND = re.compile(r"Found (\d+) valid highlights")
 PROCESSING = re.compile(r"Processing clip (\d+)/(\d+):")
 CLIP_LINE = re.compile(r"\[(\d+)/(\d+)\] (.*)")
@@ -26,7 +28,9 @@ EXPORTED = re.compile(r"Exported (\d+) clip\(s\) to: (.+)$")
 # How far through one clip each sub-step puts us (0..1).
 CLIP_STEPS = (
     ("Downloading video section", 0.10, "downloading just that part of the video"),
+    ("Cutting video section", 0.10, "cutting that part out of the video"),
     ("Section downloaded", 0.35, "got the video"),
+    ("Section cut", 0.35, "got the video"),
     ("Portrait conversion", 0.55, "making it vertical"),
     ("Hook generation", 0.70, "adding the hook text"),
     ("Caption generation", 0.90, "adding captions"),
@@ -67,6 +71,7 @@ class _State:
         self.render_done = False
         self.social = 0
         self.exported_to: str | None = None
+        self.listening = False  # a video file is listened to instead of read from captions
         self.headline = "Starting…"
 
     def _advance(self, fraction: float, headline: str | None = None) -> None:
@@ -87,6 +92,21 @@ class _State:
             self._advance(0.02, "Getting started…")
         elif line.startswith("Downloading") and "subtitle" in line:
             self._advance(0.05, "Getting the video's captions…")
+        elif line.startswith("Google Drive: downloading"):
+            self.listening = True  # a video from Drive is listened to like any file
+            self._advance(0.01, "Getting your video from Google Drive…")
+        elif match := DRIVE_PERCENT.match(line):
+            self._advance(0.01 + 0.03 * int(match.group(1)) / 100, f"Getting your video from Google Drive: {match.group(1)}%…")
+        elif line.startswith("Video file:"):
+            self.listening = True
+            self._advance(0.04, "Looking at the video file…")
+        elif line.startswith("Getting the sound out of the video"):
+            self._advance(0.06, "Getting the sound out of the video…")
+        elif match := LISTENING.match(line):
+            done, parts = int(match.group(1)), max(1, int(match.group(2)))
+            self._advance(0.08 + 0.12 * done / parts, f"Listening to the video: part {min(done + 1, parts)} of {parts}…")
+        elif line.startswith(("Transcript ready", "Using the transcript saved")):
+            self._advance(0.20, "Reading what is said in the video…")
         elif line.startswith("Subtitle download success"):
             self._advance(0.20)
         elif line.startswith("Parsed transcript"):
@@ -170,7 +190,8 @@ class _State:
         steps = []
         for key in STEPS_FOR[kind]:
             state = "done" if finished[key] else "active" if started[key] else "todo"
-            steps.append({"key": key, "label": STEP_LABELS[key], "state": state})
+            label = "Listening to the video" if key == "captions" and self.listening else STEP_LABELS[key]
+            steps.append({"key": key, "label": label, "state": state})
         # Only one step is "active": the first unfinished one that has started.
         seen_active = False
         for step in steps:
@@ -206,8 +227,27 @@ def find_session_id(lines: Sequence[str]) -> str | None:
 HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
     (
         ("no subtitle available", "no subtitle file produced"),
-        "This video has no captions on YouTube, so CLIPPER can't read it yet. Try another video "
-        "(most have automatic captions).",
+        "This video has no captions on YouTube, so CLIPPER can't read it. Try another video (most have automatic "
+        "captions), or give CLIPPER the video file instead: it can listen to a file.",
+    ),
+    (
+        ("nothing is set up to listen", "clipper_stt_api_key is not set", "needs the faster-whisper package"),
+        "CLIPPER can't listen to a video file yet. Either add a speech-to-text key to the .env file "
+        "(CLIPPER_STT_API_KEY, from OpenAI or Groq), or install the free option with: pip install faster-whisper (see Setup).",
+    ),
+    (
+        ("rejected the speech-to-text key",),
+        "The speech-to-text service refused the key. Check CLIPPER_STT_API_KEY in the .env file: it is a different key from "
+        "your Claude one.",
+    ),
+    (
+        ("is out of credit or over its limit",),
+        "The speech-to-text account is out of credit or over its limit. Top it up, then run it again: the parts already "
+        "listened to are kept and not paid for twice.",
+    ),
+    (
+        ("no speech was found",),
+        "There is no speech in that video, so there is nothing to base clips on yet. CLIPPER picks moments from what is said.",
     ),
     # Claude's own problems come first: their messages mention CLIPPER_API_KEY, which the "no key" hint below also looks for
     (

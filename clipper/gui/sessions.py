@@ -56,6 +56,19 @@ def master_path(out_dir: str | Path, session_id: str, index: int) -> Path | None
     return path if path.is_file() else None
 
 
+def source_view(data: Mapping[str, Any]) -> dict[str, str]:
+    """Where the video came from, for the page: a link to open (only for a link) and a name to show.
+
+    A video file's location on this computer is never sent to the page, only its name.
+    """
+    saved = data.get("source") if isinstance(data.get("source"), Mapping) else {}
+    link = str(data.get("url") or "")
+    kind = str(saved.get("kind") or ("youtube" if link else ""))
+    if kind in ("file", "drive"):
+        return {"kind": kind, "name": str(saved.get("name") or ""), "link": ""}
+    return {"kind": kind, "name": str(saved.get("name") or ""), "link": link}
+
+
 def _social_view(copy: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if not copy:
         return None
@@ -94,8 +107,9 @@ def list_sessions(out_dir: str | Path) -> list[dict[str, Any]]:
             {
                 "id": folder.name,
                 "created": _created(folder.name),
-                "url": str(data.get("url") or ""),
-                "title": str(info.get("title") or ""),
+                "url": source_view(data)["link"],
+                "source": source_view(data),
+                "title": str(info.get("title") or "") or source_view(data)["name"],
                 "channel": str(info.get("channel") or ""),
                 "picks": len(highlights),
                 "made": made,
@@ -151,8 +165,9 @@ def read_session(out_dir: str | Path, session_id: str) -> dict[str, Any] | None:
     return {
         "id": session_id,
         "created": _created(session_id),
-        "url": str(data.get("url") or ""),
-        "video": {"title": str(info.get("title") or ""), "channel": str(info.get("channel") or "")},
+        "url": source_view(data)["link"],
+        "source": source_view(data),
+        "video": {"title": str(info.get("title") or "") or source_view(data)["name"], "channel": str(info.get("channel") or "")},
         "picks": picks,
         "ranking": ranking,
         "drama": {

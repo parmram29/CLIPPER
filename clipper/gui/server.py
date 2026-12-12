@@ -12,12 +12,17 @@ talk to it, so every request is treated as possibly hostile. In order:
    server (or none), a JSON body, and a size under 64 KiB. No CORS headers are ever sent.
 5. A clip video is found by (session id, clip number), never by a path from the page.
 6. A strict Content-Security-Policy: only this server's own scripts and styles run.
+7. The two things that must work without the cookie are narrow. The page Google sends the browser back to
+   after signing in (a cross-site visit, so a ``SameSite=Strict`` cookie is not sent on it) only completes a
+   sign-in that this server started, with a one-time ``state`` it made and a PKCE verifier only it knows.
+   A video upload is a POST like any other (cookie, same-origin, custom header) with the file as its body.
 """
 
 from __future__ import annotations
 
 import errno
 import hmac
+import html
 import json
 import os
 import re
@@ -32,8 +37,8 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 from urllib.parse import parse_qs, urlsplit
 
-from .. import config, export, trend_feeds
-from . import commands, jobs as jobs_module, sessions
+from .. import config, drive, export, oauth, transcribe, trend_feeds
+from . import commands, google_link, jobs as jobs_module, sessions, settings, uploads
 
 STATIC_DIR = Path(__file__).parent / "static"
 STATIC_FILES = {
@@ -120,6 +125,18 @@ def _env_with_dotenv(project_dir: Path) -> dict[str, str]:
     return {**values, **os.environ}
 
 
+class _CountingReader:
+    """Reads from the request and counts what it took, so the server knows whether any of the body is left unread."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream, self.count = stream, 0
+
+    def read(self, size: int) -> bytes:
+        data = self._stream.read(size)
+        self.count += len(data)
+        return data
+
+
 def trend_status(env: Mapping[str, str]) -> dict[str, Any]:
     """Whether live trends are on, and how the last read of them went (from local files only)."""
     enabled = (env.get("CLIPPER_LIVE_TRENDS") or "1").strip().lower() not in ("0", "false", "no", "off")
@@ -148,6 +165,9 @@ class ClipperServer(ThreadingHTTPServer):
         self.out_dir = (out if out.is_absolute() else self.project_dir / out).resolve()
         self.token = token or secrets.token_urlsafe(32)
         self.jobs = jobs_module.JobManager(self.project_dir, base_command=base_command)
+        self.uploads = uploads.Uploader(self.out_dir / "uploads")
+        self.uploads.sweep()
+        self.google = google_link.GoogleLink(self.project_dir, lambda: _env_with_dotenv(self.project_dir))
         super().__init__(("127.0.0.1", port), Handler)
         self.port = self.server_address[1]
         self.allowed_hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
@@ -280,9 +300,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(403, "Wrong address.")
             if method == "GET" and path == "/":
                 return self._page(parts.query)
+            if method == "GET" and path == oauth.CALLBACK_PATH:
+                return self._google_callback(parts.query)  # Google sends the browser here: no cookie travels on that visit
             if not self._authorised():
                 return self._error(403, "Open CLIPPER from its launcher to use it.")
             if method == "POST":
+                if path == "/api/uploads":
+                    return self._upload()
                 if not self._post_ok():
                     return self._error(403, "That request was not allowed.")
                 return self._post(path)
@@ -347,6 +371,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, self._state())
         if path == "/api/sessions":
             return self._json(200, {"sessions": sessions.list_sessions(self.server.out_dir)})
+        if path == "/api/google/status":
+            return self._json(200, self.server.google.status())
+        if path == "/api/google/files":
+            return self._google_files(query)
+        if path == "/api/uploads":
+            return self._json(200, {"uploads": self.server.uploads.listing(self.server.out_dir / "sessions")})
         if match := RE_SESSION.fullmatch(path):
             data = sessions.read_session(self.server.out_dir, match.group(1))
             return self._json(200, data) if data else self._error(404, "I can't find that session.")
@@ -382,6 +412,10 @@ class Handler(BaseHTTPRequestHandler):
         niche = (env.get("CLIPPER_NICHE") or "").strip()
         return {
             "ai": ai,
+            "stt": transcribe.status(env),
+            "google": self.server.google.status(),
+            "keys": settings.describe(env),
+            "presets": {"stt": settings.STT_PRESETS, "models": list(settings.CLAUDE_MODELS)},
             "cookies": {"found": cookies.is_file()},
             "niche": niche,
             "busy": busy.id if busy else None,
@@ -405,12 +439,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._doctor(body)
         if path == "/api/trends/check":
             return self._check_trends()
+        if path == "/api/settings":
+            return self._save_settings(body)
+        if path == "/api/google/connect":
+            return self._google_connect()
+        if path == "/api/google/disconnect":
+            return self._json(200, {"message": self.server.google.disconnect(), "status": self.server.google.status()})
+        if path == "/api/uploads/delete":
+            return self._json(200, {"removed": self.server.uploads.remove(body.get("id"))})
         self._error(404, "Not found.")
 
     def _start_job(self, body: Mapping[str, Any]) -> None:
         kind = str(body.get("kind") or "")
         try:
-            args = commands.build_command(kind, body, self.server.out_dir)
+            args = commands.build_command(kind, body, self.server.out_dir, self.server.uploads.path_for)
         except commands.RequestError as exc:
             return self._error(400, str(exc))
         session = str(body.get("session")) if kind in ("process", "export") else None
@@ -419,6 +461,90 @@ class Handler(BaseHTTPRequestHandler):
         except jobs_module.JobBusy:
             return self._error(409, "CLIPPER is still working on another video. Wait for it, or cancel it first.")
         self._json(201, {"id": job.id})
+
+    # -- keys and choices -------------------------------------------------------------------------
+
+    def _save_settings(self, body: Mapping[str, Any]) -> None:
+        """Keys and choices typed into the page go into ``.env`` (see settings.py). The answer never contains a key."""
+        given = body.get("changes")
+        if not isinstance(given, Mapping) or not given or len(given) > len(settings.FIELDS):
+            return self._error(400, "There was nothing to save.")
+        try:
+            cleaned = {str(name): settings.clean(str(name), value) for name, value in given.items()}
+            changed = settings.apply(self.server.project_dir, cleaned)
+        except settings.SettingsError as exc:
+            return self._error(400, str(exc))
+        except OSError:
+            return self._error(500, "CLIPPER couldn't write the .env file. Check that its folder can be written to.")
+        env = _env_with_dotenv(self.server.project_dir)
+        shadowed = [name for name in changed if cleaned.get(name) is not None and os.environ.get(name, "").strip()]
+        self._json(200, {"changed": changed, "shadowed": shadowed, "keys": settings.describe(env)})
+
+    # -- Google ----------------------------------------------------------------------------------------
+
+    def _google_connect(self) -> None:
+        try:
+            address = self.server.google.begin(self.server.port)
+        except oauth.GoogleAuthError as exc:
+            return self._error(400, str(exc))
+        self._json(200, {"url": address})
+
+    def _google_callback(self, query: str) -> None:
+        """Where Google sends the browser after the person has said yes or no. It needs no cookie (the visit is cross-site, so the browser
+        sends none): what authorises it is the one-time ``state`` this server made when the person pressed Connect."""
+        params = {k: v[0] for k, v in parse_qs(query).items()}
+        try:
+            tokens = self.server.google.finish(params)
+        except oauth.UnknownState as exc:
+            return self._callback_page(400, "That link isn't valid", str(exc))
+        except oauth.GoogleAuthError as exc:
+            return self._callback_page(400, "Google Drive wasn't connected", str(exc))
+        who = f" as {tokens.email}" if tokens.email else ""
+        self._callback_page(200, "Google Drive is connected", f"CLIPPER can now see your Drive videos{who}. You can close this tab and go back to CLIPPER.")
+
+    def _callback_page(self, status: int, title: str, message: str) -> None:
+        page = (
+            "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+            f"<title>CLIPPER</title><link rel=stylesheet href=/static/style.css><main><div class=card><h1>{html.escape(title)}</h1>"
+            f"<p>{html.escape(message)}</p><p><a class='btn primary' href=/>Open CLIPPER</a></p></div></main>"
+        )
+        self._send(status, page.encode("utf-8"), "text/html; charset=utf-8")
+
+    def _google_files(self, query: str) -> None:
+        wanted = parse_qs(query)
+        search = " ".join(((wanted.get("search") or [""])[0]).split())[:100]
+        page = (wanted.get("page") or [""])[0]
+        if page and not re.fullmatch(r"[A-Za-z0-9_\-=.~+/]{1,500}", page):
+            return self._error(400, "That page of the list isn't valid.")
+        try:
+            data = self.server.google.videos(search, page)
+        except oauth.GoogleAuthError as exc:
+            return self._json(409 if exc.signed_out else 400, {"error": str(exc), "signed_out": exc.signed_out})
+        except drive.DriveError as exc:
+            return self._error(502 if (exc.status or 0) >= 500 else 400, str(exc))
+        self._json(200, data)
+
+    # -- uploads ---------------------------------------------------------------------------------------
+
+    def _upload(self) -> None:
+        """A video file as the body of the request. The same protections as every other POST (the cookie was checked already), and the
+        body is the file itself, so it is not JSON and has no 64 KiB limit: it is streamed to disk a piece at a time."""
+        origin = self.headers.get("Origin")
+        kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if (origin is not None and origin not in self.server.allowed_origins) or self.headers.get("X-Requested-With") != "clipper" or kind != "application/octet-stream":
+            return self._error(403, "That request was not allowed.")
+        try:
+            length = int(self.headers.get("Content-Length") or "")
+        except ValueError:
+            return self._error(411, "A length is required.")
+        reader = _CountingReader(self.rfile)
+        try:
+            info = self.server.uploads.receive(reader, length, self.headers.get("X-Filename"))
+        except uploads.UploadError as exc:
+            self._unread_body = reader.count < length  # a refusal before the whole body was read has to close the connection
+            return self._error(exc.status, str(exc))
+        self._unread_body = False
+        self._json(201, info)
 
     def _open(self, body: Mapping[str, Any]) -> None:
         what = body.get("what")

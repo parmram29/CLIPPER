@@ -265,8 +265,11 @@ def test_a_video_with_no_captions_fails_with_a_plain_sentence_and_the_log(app):
 @pytest.mark.parametrize(
     "body, fragment",
     [
-        ({"kind": "run", "url": "https://vimeo.com/1"}, "YouTube link"),
-        ({"kind": "run"}, "Paste a YouTube link"),
+        ({"kind": "run", "url": "https://vimeo.com/1"}, "YouTube or Google Drive link"),
+        ({"kind": "run"}, "Paste a link first"),
+        ({"kind": "run", "source": {"type": "drive", "id": "short"}}, "Google Drive video isn't valid"),
+        ({"kind": "run", "source": {"type": "upload", "id": "not-an-upload"}}, "isn't on this computer any more"),
+        ({"kind": "run", "source": {"type": "ftp"}}, "don't know that kind of video source"),
         ({"kind": "run", "url": VIDEO, "top": 99}, "between 1 and 10"),
         ({"kind": "process", "session": "20261105_999999", "picks": [1]}, "can't find that session"),
         ({"kind": "nope"}, "don't know how"),

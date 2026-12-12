@@ -30,6 +30,11 @@ def test_the_script_never_builds_html_from_text_or_runs_text_as_code():
         assert banned not in JS, banned
 
 
+def test_nothing_is_put_on_the_page_with_the_browsers_own_replaceChildren():
+    """The browser writes a missing child (null) as the word "null". fill() in app.js skips it, and is the one place that calls it."""
+    assert JS.count(".replaceChildren(") == 1 and "function fill(" in JS
+
+
 def test_the_page_never_needs_an_inline_style_which_the_security_policy_forbids():
     assert not re.search(r'style: "[^"]*:[^"]*"', JS)  # e.g. style: "margin-top:16px"
     assert " style=" not in HTML and "<style" not in HTML

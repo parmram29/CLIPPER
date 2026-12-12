@@ -47,6 +47,53 @@ def test_anything_that_is_not_one_youtube_video_is_refused_with_a_sentence(given
     assert caught.value.args[0].endswith(".")
 
 
+DRIVE_ID = "1AbCdEfGhIjKlMnOpQrStUvWxYz"
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        f"https://drive.google.com/file/d/{DRIVE_ID}/view?usp=sharing",
+        f"https://drive.google.com/file/d/{DRIVE_ID}/view?usp=drive_link",
+        f"https://drive.google.com/file/d/{DRIVE_ID}/edit",
+        f"https://drive.google.com/open?id={DRIVE_ID}",
+        f"https://drive.google.com/uc?id={DRIVE_ID}&export=download",
+        f"drive.google.com/file/d/{DRIVE_ID}/view",  # no https:// typed
+        f"   https://drive.google.com/file/d/{DRIVE_ID}/view   ",
+    ],
+)
+def test_every_normal_way_of_sharing_a_drive_video_becomes_drive_and_its_id(given):
+    assert c.normalize_source(given) == f"drive:{DRIVE_ID}"
+
+
+def test_a_youtube_link_is_still_made_canonical_through_the_general_door():
+    assert c.normalize_source(f"https://youtu.be/{VID}?si=abc") == CANON
+
+
+@pytest.mark.parametrize(
+    "given, message",
+    [
+        (None, "Paste a link first."),
+        ("", "Paste a link first."),
+        ("   ", "Paste a link first."),
+        ("not a link", "doesn't look like a YouTube or Google Drive link"),
+        ("https://vimeo.com/123456", "doesn't look like a YouTube or Google Drive link"),
+        (f"https://drive.google.com.evil.example/file/d/{DRIVE_ID}/view", "doesn't look like a YouTube or Google Drive link"),
+        (f"https://drive.google.com@evil.example/file/d/{DRIVE_ID}/view", "doesn't look like a YouTube or Google Drive link"),
+        (f"https://docs.google.com/document/d/{DRIVE_ID}/edit", "doesn't look like a YouTube or Google Drive link"),  # a Google Doc is not a video
+        (f"https://drive.google.com/drive/folders/{DRIVE_ID}", "folder"),
+        ("https://drive.google.com/file/d/short/view", "isn't a link to one video file"),
+        ("https://drive.google.com/", "isn't a link to one video file"),
+        ("https://drive.google.com/open?id=", "isn't a link to one video file"),
+        ("https://drive.google.com/file/d/" + "x" * 129 + "/view", "isn't a link to one video file"),
+    ],
+)
+def test_anything_that_is_not_one_youtube_or_drive_video_is_refused_with_a_sentence(given, message):
+    with pytest.raises(c.RequestError, match=message) as caught:
+        c.normalize_source(given)
+    assert caught.value.args[0].endswith(".")
+
+
 def test_text_is_one_tidy_line_with_a_limit():
     assert c.clean_text("  a\n\tb\x00c  ", 50) == "a b c"
     assert c.clean_text("x" * 600, 500) == "x" * 500
@@ -130,6 +177,77 @@ def test_unknown_kinds_are_refused(tmp_path):
             c.build_command(kind, {}, tmp_path)
 
 
+# --- where the video comes from ---------------------------------------------------------------------------
+
+
+def test_the_old_url_field_still_works_and_a_source_object_wins_over_nothing(tmp_path):
+    assert c.resolve_source({"url": CANON}) == CANON
+    assert c.resolve_source({"source": {"type": "link", "url": f"youtu.be/{VID}"}}) == CANON
+    with pytest.raises(c.RequestError, match="Paste a link first"):
+        c.resolve_source({})
+
+
+def test_a_drive_source_is_the_drive_id_and_nothing_else():
+    assert c.resolve_source({"source": {"type": "drive", "id": DRIVE_ID}}) == f"drive:{DRIVE_ID}"
+
+
+@pytest.mark.parametrize("bad", [None, "", "short", "a b" * 5, "x" * 129, "../../etc/passwd", "id;rm -rf ~", DRIVE_ID + "/", 12345678901, ["a" * 12]])
+def test_a_drive_source_with_an_odd_id_is_refused(bad):
+    with pytest.raises(c.RequestError, match="Google Drive video isn't valid"):
+        c.resolve_source({"source": {"type": "drive", "id": bad}})
+
+
+def test_an_upload_is_named_by_the_id_the_server_gave_and_never_by_a_path(tmp_path):
+    video = tmp_path / "up" / "abc123" / "stream.mp4"
+    seen = []
+
+    def lookup(upload_id):
+        seen.append(upload_id)
+        return video if upload_id == "abc123" else None
+
+    assert c.resolve_source({"source": {"type": "upload", "id": "abc123"}}, lookup) == str(video)
+    assert seen == ["abc123"]
+    # an id the server does not know, a path pretending to be an id, and "no lookup at all" are all the same refusal
+    for given in ("nope", "/etc/passwd", "../x", "", None):
+        with pytest.raises(c.RequestError, match="isn't on this computer any more"):
+            c.resolve_source({"source": {"type": "upload", "id": given}}, lookup)
+    with pytest.raises(c.RequestError, match="isn't on this computer any more"):
+        c.resolve_source({"source": {"type": "upload", "id": "abc123"}})
+
+
+@pytest.mark.parametrize("source", ["https://youtu.be/x", ["link"], 5, True, {"type": "ftp"}, {"type": None}, {}, {"url": CANON}])
+def test_a_source_that_is_not_one_of_the_three_kinds_is_refused(source):
+    with pytest.raises(c.RequestError):
+        c.resolve_source({"source": source})
+
+
+def test_a_link_source_runs_the_same_checks_as_a_pasted_link():
+    with pytest.raises(c.RequestError, match="doesn't look like a YouTube or Google Drive link"):
+        c.resolve_source({"source": {"type": "link", "url": "https://vimeo.com/1"}})
+    with pytest.raises(c.RequestError, match="Paste a link first"):
+        c.resolve_source({"source": {"type": "link"}})
+
+
+def test_find_and_run_take_a_drive_or_upload_source_as_the_first_argument(tmp_path):
+    out = tmp_path / "out"
+    video = tmp_path / "up" / "abc123" / "stream.mp4"
+    lookup = lambda upload_id: video if upload_id == "abc123" else None  # noqa: E731
+    drive = c.build_command("find", {"source": {"type": "drive", "id": DRIVE_ID}}, out)
+    assert drive[:2] == ["find", f"drive:{DRIVE_ID}"]
+    upload = c.build_command("run", {"source": {"type": "upload", "id": "abc123"}, "style": "wild", "top": 2}, out, lookup)
+    assert upload[:2] == ["run", str(video)] and "--drama-share=0" in upload and "--top=2" in upload
+    with pytest.raises(c.RequestError, match="isn't on this computer any more"):
+        c.build_command("find", {"source": {"type": "upload", "id": "abc123"}}, out)  # no lookup given to the builder
+
+
+def test_process_and_export_never_look_at_a_source(tmp_path):
+    make_session(tmp_path)
+    out = tmp_path / "out"
+    # the session already holds its video, so a stray source in the request changes nothing and is not even read
+    argv = c.build_command("process", {"session": "20261105_130426", "picks": [1], "source": {"type": "bogus"}}, out)
+    assert argv[0] == "process" and "bogus" not in " ".join(argv)
+
+
 # --- the contract with the real command line ------------------------------------------------------------
 
 
@@ -161,3 +279,21 @@ def test_odd_text_stays_text_and_never_becomes_an_option_or_a_command(tmp_path, 
     args = parse(argv)  # parse_args would exit on a real --help, or choke on a stray option
     assert args.direction == text and args.niche == text and args.top == 3
     assert not any(a.startswith(("--help", "-h")) for a in argv if not a.startswith("--direction=") and not a.startswith("--niche="))
+
+
+
+def test_the_real_parser_reads_a_drive_or_upload_source_as_the_video_to_clip(tmp_path):
+    video = tmp_path / "up" / "abc123" / "my stream (final).mp4"
+    lookup = lambda upload_id: video  # noqa: E731
+    drive = parse(c.build_command("find", {"source": {"type": "drive", "id": DRIVE_ID}, "find": 5}, tmp_path / "out"))
+    assert (drive.command, drive.url, drive.clips) == ("find", f"drive:{DRIVE_ID}", 5)
+    upload = parse(c.build_command("run", {"source": {"type": "upload", "id": "abc123"}, "top": 2}, tmp_path / "out", lookup))
+    assert (upload.command, upload.url, upload.top) == ("run", str(video), 2)  # spaces and brackets in the name stay one argument
+
+
+def test_a_file_name_that_looks_like_an_option_cannot_become_one(tmp_path):
+    # the server chooses the folder, so the path starts with the data directory; this is the belt to that pair of braces
+    video = tmp_path / "-rf" / "--help.mp4"
+    argv = c.build_command("find", {"source": {"type": "upload", "id": "abc123"}}, tmp_path / "out", lambda upload_id: video)
+    assert argv[1] == str(video) and argv[1].startswith("/")
+    assert parse(argv).url == str(video)

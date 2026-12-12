@@ -122,3 +122,26 @@ PIPELINE_MESSAGES = [
 @pytest.mark.parametrize("path, text", PIPELINE_MESSAGES)
 def test_the_progress_bar_only_relies_on_messages_the_pipeline_really_prints(path, text):
     assert text in (ROOT / path).read_text(encoding="utf-8"), f"{path} no longer contains {text!r}"
+
+
+# --- a video that comes from Google Drive ------------------------------------------------------------------------------------
+
+
+def test_a_download_from_google_drive_moves_the_bar_and_says_what_is_happening():
+    start = progress.summarize(['Google Drive: downloading "Friday stream.mp4" (3.2 GB)...'], "find")
+    assert start["headline"] == "Getting your video from Google Drive…" and 0 < start["percent"] < 5
+    half = progress.summarize(['Google Drive: downloading "Friday stream.mp4" (3.2 GB)...', "Google Drive: 50% (1.6 GB of 3.2 GB)"], "find")
+    assert half["headline"] == "Getting your video from Google Drive: 50%…" and half["percent"] > start["percent"]
+    assert [s["label"] for s in half["steps"]][0] == "Listening to the video"  # a Drive video is listened to, not read from captions
+
+
+def test_a_download_that_carries_on_never_moves_the_bar_backwards():
+    lines = ['Google Drive: downloading "a.mp4" (3.2 GB)...', "Google Drive: resuming at 40%", "Google Drive: 45% (1.4 GB of 3.2 GB)", "Google Drive: 100% (3.2 GB of 3.2 GB)",
+             "Google Drive: downloaded to /x/out/uploads/drive-1AbCdEfGhI/a.mp4", "Video file: a.mp4 (1 h 30 min, 1920x1080)"]
+    percents = [progress.summarize(lines[: i + 1], "find")["percent"] for i in range(len(lines))]
+    assert percents == sorted(percents) and percents[-1] >= 4
+
+
+def test_a_video_already_downloaded_goes_straight_on():
+    lines = ["Google Drive: 'a.mp4' is already on this computer", "Video file: a.mp4 (1 h 30 min, 1920x1080)", "Transcribing 1/3 parts"]
+    assert progress.summarize(lines, "find")["headline"] == "Listening to the video: part 2 of 3…"

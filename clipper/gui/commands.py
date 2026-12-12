@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 from urllib.parse import parse_qs, urlparse
+
+from .. import sources
 
 KINDS = ("find", "run", "process", "export")
 
@@ -80,6 +82,47 @@ def normalize_youtube_url(text: Any) -> str:
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
+def normalize_source(text: Any) -> str:
+    """What to give the command for a link that was pasted: a YouTube video's address, or ``drive:<id>`` for a Google Drive link."""
+    raw = clean_text(text, 2000)
+    if not raw:
+        raise RequestError("Paste a link first.")
+    host = (urlparse(raw if "://" in raw else "https://" + raw).hostname or "").lower()
+    if host == "drive.google.com":
+        try:
+            return f"drive:{sources.classify(raw if '://' in raw else 'https://' + raw).ref}"
+        except sources.SourceError as exc:
+            raise RequestError(str(exc)) from None
+    if host in YOUTUBE_HOSTS:
+        return normalize_youtube_url(raw)
+    raise RequestError("That doesn't look like a YouTube or Google Drive link. Paste one that starts with youtube.com, youtu.be or drive.google.com.")
+
+
+def resolve_source(params: Mapping[str, Any], upload_path: Callable[[str], Path | None] | None = None) -> str:
+    """The video to work on, as the command line wants it. ``params["source"]`` is ``{"type": "link"|"drive"|"upload", ...}``; without it
+    ``params["url"]`` is a pasted link (how the page used to ask). An upload is named by the id the server gave it, never by a path."""
+    source = params.get("source")
+    if source is None:
+        return normalize_source(params.get("url"))
+    if not isinstance(source, Mapping):
+        raise RequestError("I couldn't tell which video to use.")
+    kind = source.get("type")
+    if kind == "link":
+        return normalize_source(source.get("url"))
+    if kind == "drive":
+        file_id = source.get("id")  # a string, as the page sends it: a JSON number is not an id
+        if not isinstance(file_id, str) or not sources.DRIVE_ID.fullmatch(file_id):
+            raise RequestError("That Google Drive video isn't valid. Pick it from the list again.")
+        return f"{sources.DRIVE_PREFIX}{file_id}"
+    if kind == "upload":
+        upload_id = source.get("id")
+        path = upload_path(upload_id) if upload_path and isinstance(upload_id, str) else None
+        if path is None:
+            raise RequestError("That video isn't on this computer any more. Choose the file again.")
+        return str(path)
+    raise RequestError("I don't know that kind of video source.")
+
+
 def session_path(out_dir: str | Path, session_id: Any) -> Path:
     """The folder of an existing session. Only ids shaped like a session folder name are accepted."""
     text = str(session_id or "")
@@ -142,14 +185,18 @@ def _process_flags(params: Mapping[str, Any]) -> list[str]:
     return flags
 
 
-def build_command(kind: str, params: Mapping[str, Any], out_dir: str | Path) -> list[str]:
-    """The arguments after ``clipper`` for one job. Raises ``RequestError`` for anything unusable."""
+def build_command(
+    kind: str, params: Mapping[str, Any], out_dir: str | Path, upload_path: Callable[[str], Path | None] | None = None
+) -> list[str]:
+    """The arguments after ``clipper`` for one job. Raises ``RequestError`` for anything unusable.
+
+    ``upload_path`` finds the file for an upload id (see ``uploads.Uploader.path_for``); without it no upload can be named."""
     if kind not in KINDS:
         raise RequestError("I don't know how to do that.")
     out_dir = Path(out_dir)
 
     if kind in ("find", "run"):
-        url = normalize_youtube_url(params.get("url"))
+        url = resolve_source(params, upload_path)
         style = params.get("style") or DEFAULT_STYLE
         if style not in STYLES:
             raise RequestError("Pick one of the clip styles.")
