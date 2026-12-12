@@ -154,6 +154,34 @@ Only needed if your recordings live in Drive. CLIPPER signs in the way Google do
 
 **What was and wasn't checked.** Checked: the sign-in code reproduces the worked example in RFC 7636 (the PKCE standard), the addresses and field names match Google's published discovery documents for sign-in and for the Drive API (both fetched), and the whole flow runs against a stand-in Google on this computer, including a refused sign-in, a stolen or repeated `state`, a refresh, and a download that breaks half-way and resumes. **Not checked:** a real sign-in, and the Cloud Console steps above and Google's rules (a "testing" app is limited to 100 test users and its sign-in expires after about a week; a published app that asks for `drive.readonly` needs Google's review). Those are from memory because Google's help pages weren't reachable from here.
 
+### YouTube Shorts (optional)
+
+Every clip CLIPPER makes is vertical and 58 to 120 seconds, and each one comes with a ready-made **YouTube Shorts title, description and tags** (copy buttons in the app, or `clipper youtube preview`). That needs no setup. If you also want CLIPPER to **send** the clip to your own channel, connect YouTube once:
+
+1. Use the same Google project as for Google Drive (or make one the same way). APIs & Services, then Library: turn on **YouTube Data API v3**.
+2. On the OAuth consent screen, check that the Google account that owns your channel is under **Test users**. The same client ID and secret are used: there is nothing new to copy.
+3. Press **Connect YouTube** on the app's Setup page, or run `clipper youtube login`. Google words the permission "Manage your YouTube videos". CLIPPER asks only for that one permission (`youtube.upload`), and the only YouTube call it makes with it is the upload (a test checks that).
+4. Under a made clip, choose who can watch it and press **Send to YouTube**, or run `clipper youtube upload out/sessions/<session> --clip 1`.
+
+The rules it keeps, because CLIPPER cannot take a post back from your channel:
+
+- **Nothing is sent unless you press the button for that clip** (or run the command for it). No other part of CLIPPER can start an upload, and a test checks that too.
+- **Private unless you choose otherwise.** Public needs a second click in the app and `--confirm-public` on the command line. The choice is never remembered for next time. Google's description of the API says a video uploaded with no privacy setting is public, so CLIPPER always sends one.
+- **Your subscribers aren't notified** unless you add `--notify`.
+- **A clip that was sent isn't sent again** unless you say so ("Send another copy" in the app, `--again` on the command line). A note of what was sent is kept in `out/sessions/<session>/youtube/clip_NNN.json`.
+- **What YouTube says is what you see.** If YouTube makes a video private whatever was asked, CLIPPER shows that, not what it asked for.
+- **It carries on after a dropped connection.** The video goes up in pieces, and a failed piece is asked about ("how much do you have?") and sent again from there.
+- **Not set for you:** "made for kids" (Google says the channel owner designates that) and the altered or synthetic content label. The video starts private, so check Audience and the other details in YouTube Studio before you make it public.
+- **The sign-in** is kept in `.clipper/youtube_token.json` (readable only by you, git-ignored), separate from Google Drive's, so either can be disconnected without touching the other. `clipper youtube logout` or the Disconnect button also tells Google to forget the permission.
+
+```bash
+clipper youtube login                                  # connect (opens your browser; --no-browser prints the address instead)
+clipper youtube preview out/sessions/<session> --clip 1   # show the title, description and tags. Sends nothing.
+clipper youtube upload  out/sessions/<session> --clip 1   # private by default; --privacy unlisted|public, --confirm-public, --notify, --again
+```
+
+**What was and wasn't checked.** Checked, from Google's own published description of the YouTube Data API (fetched on 12 December 2026, revision 20261210): the title (100 characters), description (5,000) and tags (500 in all, counted the way Google says, with no `<` or `>`) limits, the resumable upload address and steps, the wording of the `youtube.upload` permission, that no privacy setting means public, that videos from unverified projects are not forced private, and that a project is allowed 100 uploads a day by default. The whole path (sign-in, an upload in pieces, a dropped connection, a refused request, an expired sign-in, a quota refusal) is run against a stand-in YouTube on this computer, and in a real browser. **Not checked:** a real upload to a real channel was never run, and YouTube's own help pages weren't reachable from here. So these are from memory: the address that opens a video in YouTube Studio, that a clip of up to three minutes is shown as a Short (AutoClip's table of platform limits says so, YouTube's pages weren't read), the exact wording of YouTube's error reasons, the Cloud Console steps above, and that a project still in "testing" has to be reconnected about every seven days.
+
 ## Make it fit you: My plan
 
 Open **My plan** in the app (or use `clipper me`). Tell CLIPPER once what you make and the rest of the app follows. All of it is optional and stays on your computer, in `.clipper/creator.json` (no secrets in it):
@@ -196,6 +224,7 @@ This is the routine CLIPPER is built around.
 | `clipper doctor` | Checks your setup. Add `--check-ai` to test the AI key. |
 | `clipper me` / `clipper plan` | See or change who you are (niches, topics, country, hashtags) and print your plan. `clipper me --list` shows the niches. |
 | `clipper drive login` / `ls` / `get` / `logout` / `status` | Connect Google Drive, list your videos, download one, disconnect. |
+| `clipper youtube login` / `preview` / `upload` / `logout` / `status` | Connect YouTube, show or send a made clip as a Short (private unless you say), disconnect. |
 | `clipper find URL` | Picks highlights and saves them as a session. `URL` can also be a video file, or `drive:<id>` for a file in your Drive. |
 | `clipper process SESSION` | Renders clips from a saved session. |
 | `clipper run URL` | `find` and `process` in one go. Takes the same kinds of source as `find`. |
@@ -377,7 +406,7 @@ This repo is public, so it's set up so that nothing private can end up in it.
 
 - **Your key and cookies stay on your computer.** `.env` and cookie files are git-ignored, including the usual names (`cookies.txt`, `www.youtube.com_cookies.txt`, JSON exports) and private keys. `tests/test_repo_hygiene.py` fails if that stops being true, or if any file that isn't git-ignored contains something shaped like an API key, a private key or a cookie line.
 - **Treat the cookies file like a password.** Whoever has it can use your YouTube login. Don't commit it, email it or paste it into a chat. If you've shared it anywhere, signing out of YouTube everywhere (or changing your Google password) makes it useless.
-- **Where your data goes.** `yt-dlp` talks to YouTube, using your cookies. The transcript of each video goes to the AI service you set in `.env` (Anthropic's Claude by default). If MediaPipe is installed, its face model is downloaded once from Google. If you use a speech-to-text service, the audio of your recording goes to it (in pieces), with its own key; with local Whisper nothing leaves your computer. If you connect Google Drive, CLIPPER talks to Google from your computer, asks only to view files, and keeps the sign-in in `.clipper/google_token.json` (readable only by you, git-ignored); `clipper drive logout` or the Disconnect button also tells Google to forget it. Your **My plan** answers are saved in `.clipper/creator.json` and go nowhere except into the prompts sent to your AI service. CLIPPER itself sends nothing else anywhere and has no telemetry.
+- **Where your data goes.** `yt-dlp` talks to YouTube, using your cookies. The transcript of each video goes to the AI service you set in `.env` (Anthropic's Claude by default). If MediaPipe is installed, its face model is downloaded once from Google. If you use a speech-to-text service, the audio of your recording goes to it (in pieces), with its own key; with local Whisper nothing leaves your computer. If you connect Google Drive, CLIPPER talks to Google from your computer, asks only to view files, and keeps the sign-in in `.clipper/google_token.json` (readable only by you, git-ignored); `clipper drive logout` or the Disconnect button also tells Google to forget it. If you connect YouTube, the same goes for the upload permission (`.clipper/youtube_token.json`), and a clip goes to your channel only when you press its button. Your **My plan** answers are saved in `.clipper/creator.json` and go nowhere except into the prompts sent to your AI service. CLIPPER itself sends nothing else anywhere and has no telemetry.
 - **Dependencies are checked.** `pyproject.toml` only allows versions of its dependencies that had no known security advisory when they were last checked (the date is in the file), and `requirements.txt` pins the exact versions the tests pass on. To check your own install, run `pip install pip-audit` and then `pip-audit`. `setup.sh` installs prebuilt packages only, so no third-party package gets compiled or runs its own build script on your machine.
 
 ## Credits and license
@@ -399,6 +428,7 @@ The work is split like this:
 | Titles, captions, hashtags, trends | `social.py`, `trends.py`, `trend_research.py`, `llm.py` | added here |
 | Review sheet, export, rating check | `review.py`, `export.py`, `evaluation.py` | added here |
 | Videos from a file or Google Drive, speech-to-text, Google sign-in | `sources.py`, `local_media.py`, `transcribe.py`, `oauth.py`, `drive.py`, `google_http.py` | added here |
+| YouTube Shorts: the post for a clip, and sending it to your channel | `youtube.py` (and `oauth.py`, which now signs in to Drive and YouTube separately) | added here |
 | Niches, your profile, your plan | `niches.py`, `creator.py`, `plan.py` | added here |
 | The point-and-click app | `gui/`, `CLIPPER.command` | added here |
 | Setup script, config, pinned dependencies, tests | `setup.sh`, `pyproject.toml`, `requirements.txt`, `tests/` | added here |
@@ -406,6 +436,8 @@ The work is split like this:
 What was dropped from the original: its desktop app, the in-app wallet, the Repliz uploader, and the Windows packaging. [UPSTREAM.md](UPSTREAM.md) has the full list of what was kept, dropped and changed, including every edit made to the original code.
 
 One more thing for the record: the first commit in this repo imported a different MIT project, [Youtube-clipper-skill](https://github.com/op7418/Youtube-clipper-skill) by op7418, as a starting point. It was replaced by the yt-short-clipper pipeline in the next commit, and none of its code is in the current tree. It's only in the git history.
+
+**AutoClip.** [zhouxiaoka/autoclip](https://github.com/zhouxiaoka/autoclip) (MIT, Copyright (c) 2024 AutoClip Team) was read to see what a more featureful clipper does. It is a different program (a FastAPI back end, a React front end and a Tauri shell, over a thousand Python files), so it can't be merged in as code, and **no AutoClip code is in this repo**. [UPSTREAM.md](UPSTREAM.md) says what was taken from it (one figure and a layout idea), what was left out and why, and what could be built next. If code from it is ever copied in, its MIT notice goes into LICENSE with it.
 
 **License:** MIT. The original copyright notice from yt-short-clipper is kept in [LICENSE](LICENSE), as the license requires.
 

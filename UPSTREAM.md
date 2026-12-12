@@ -70,6 +70,11 @@ this repo, as the license requires.
   using CLIPPER (`clipper me`, the app's My plan page) and the plan built from it (`clipper plan`)
 - `clipper/gui/` also gained file upload, Drive browsing, Google sign-in, a key and settings page (`settings.py`, `uploads.py`,
   `google_link.py`) and the My plan page
+- `clipper/youtube.py`: the YouTube Shorts post for a clip (title, description with the hashtags in it, tags, each cut to the
+  limits in Google's published description of the YouTube Data API) and sending a finished clip to the person's own channel with
+  the API's resumable upload (`youtube.upload` permission only; private unless told otherwise; public takes an explicit
+  confirmation; never sent twice by accident; a dropped connection is resumed). `oauth.py` was generalised so Google Drive and
+  YouTube are two separately saved sign-ins, and `clipper youtube ...` and the app's YouTube card and Publish button use it
 - `pyproject.toml`, `requirements.txt` (pinned versions for dependency scanners), `setup.sh`, `.env.example`, `tests/`
 
 ## Modified upstream code
@@ -137,6 +142,32 @@ this repo, as the license requires.
   listened to instead; see `clipper/transcribe.py`.)
 - Clips are kept only if they run 58-120 s (hard-coded in `_validate_highlights`).
 - Downloads need a logged-in YouTube `cookies.txt`.
+
+## AutoClip (read, not merged)
+
+[zhouxiaoka/autoclip](https://github.com/zhouxiaoka/autoclip), commit `45eea05`, MIT, "Copyright (c) 2024 AutoClip Team". Looked
+at on 12 December 2026 to see whether it could be merged into CLIPPER. **No AutoClip code or text was copied.**
+
+What it is: a FastAPI back end with a React front end and a Tauri shell (over a thousand Python files), described as an OpusClip
+alternative. Among its features: exports for TikTok, Shorts and Reels; "live replay" sources (OBS, Twitch, YouTube, Kick, Discord);
+game-highlight detection that uses video, on-screen text and speech-activity detection; loudness normalisation in two passes
+(`loudnorm`, -14 LUFS); cover images; a style-copying feature; 36 templates; an MCP server. Its publishing goes through paid
+third-party services (Upload-Post, Zernio), Bluesky and Bilibili. It does not use YouTube's own API.
+
+Why it is not a merge: a different stack and a different pipeline, so "merging" would mean replacing CLIPPER rather than adding to it,
+and most of it (desktop shell, templates, covers, live capture) is not what a streamer who already has recordings needs from this tool.
+
+What CLIPPER took from it: one fact, and a layout idea. The fact is its table's figure of up to three minutes for a Short, which CLIPPER's
+58 to 120 second clips fit inside (it is not confirmed against YouTube's own pages). The layout is a table of each platform's limits kept in
+one place, and a publishing step kept apart from the step that makes the clip: AutoClip's code was read before `youtube.py` was written,
+and `youtube.py` splits things the same way. Its numbers come from Google's description of the API, and none of its files were used.
+
+Candidates to build next, each as new code and with credit for the idea: clipping a Twitch or Kick VOD link through yt-dlp (listening to
+it when it has no captions); loudness normalisation of each clip to a platform-friendly level; audio-energy hints for gameplay where
+nobody is talking (laughs, shouting, sudden loud moments), written without its dependencies; a per-platform length setting.
+Not recommended: its paid third-party publishing services (CLIPPER posts straight to YouTube's own API instead). TikTok and Reels stay
+copy-and-paste: their own upload programs could not be read from where this was written, and from memory they need an application and
+a review that a personal tool may not get, so posting there is not built.
 
 ## History
 
