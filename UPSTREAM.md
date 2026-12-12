@@ -59,6 +59,17 @@ this repo, as the license requires.
 - `clipper/trend_feeds.py`, `trend_sources.py`, `trend_rank.py`, `trend_sites.py`, `trend_net.py`: live trends, read on
   their own from public sources (not TikTok), cross-checked, driven by the niche and the video, plus websites you
   list in `trend_sites.txt`. `trend_net.py` is the only place they touch the internet
+- `clipper/sources.py`, `clipper/local_media.py`: what a "video" can be (a YouTube link, a file on this computer, or a Google
+  Drive file) and cutting a section out of a file frame-exactly, so the same pipeline runs on all of them
+- `clipper/transcribe.py`: speech-to-text for videos with no captions, through an OpenAI-compatible service (its own key,
+  never the Claude key) or Whisper on this computer; long recordings are split, each piece is saved so a stop resumes
+- `clipper/oauth.py`, `clipper/google_http.py`, `clipper/drive.py`: signing in to Google as an installed app (PKCE, loopback
+  redirect, `drive.readonly` only) and listing and downloading a person's Drive videos, resumably and checked against Google's
+  size and checksum. The command line gains `clipper drive ...`
+- `clipper/niches.py`, `clipper/creator.py`, `clipper/plan.py`: 14 niche packs (plain data), the saved profile of the person
+  using CLIPPER (`clipper me`, the app's My plan page) and the plan built from it (`clipper plan`)
+- `clipper/gui/` also gained file upload, Drive browsing, Google sign-in, a key and settings page (`settings.py`, `uploads.py`,
+  `google_link.py`) and the My plan page
 - `pyproject.toml`, `requirements.txt` (pinned versions for dependency scanners), `setup.sh`, `.env.example`, `tests/`
 
 ## Modified upstream code
@@ -92,6 +103,12 @@ this repo, as the license requires.
   temperature is sent. Upstream's request to an OpenAI-compatible endpoint is moved, line for line, into
   `_ask_openai_compatible()` so both routes feed the same parsing and validation. Without the new arguments, for a
   non-Claude key, nothing changes.
+- `clipper/session.py` (second change): `find_highlights_only()` accepts a file or a Google Drive file as well as a YouTube link.
+  The YouTube branch moved, unchanged in behaviour, into `_from_youtube()`; a file or a Drive video takes the new speech-to-text
+  branch instead, and the saved session records where the video came from (`source`). The "No subtitle available" message now
+  also says that a file works without captions.
+- `clipper/clip_processor.py` (second change): when the source is a file, each section is cut out of it with
+  `local_media.cut_local_section()` instead of being downloaded by yt-dlp; a link is downloaded as before.
 - `clipper/subtitle_downloader.py`: the saved video info also keeps the video's own `tags`, which feed the hashtag
   suggestions. Nothing else about the download changed.
 - Rendering speed. A clip cost a MacBook Air an estimated 20 minutes (yt-dlp's section cut re-encoded the whole section at
@@ -115,8 +132,9 @@ this repo, as the license requires.
 
 ## Known upstream behaviour (not yet changed here)
 
-- No speech-to-text. Highlights and word-by-word captions both come from YouTube's own
-  caption tracks, so a video without captions fails with "No subtitle available".
+- No speech-to-text for links. Highlights and word-by-word captions both come from YouTube's own
+  caption tracks, so a YouTube link without captions still fails with "No subtitle available". (A file or a Drive video is
+  listened to instead; see `clipper/transcribe.py`.)
 - Clips are kept only if they run 58-120 s (hard-coded in `_validate_highlights`).
 - Downloads need a logged-in YouTube `cookies.txt`.
 

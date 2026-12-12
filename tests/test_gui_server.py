@@ -431,7 +431,7 @@ def test_the_background_refresher_reads_only_when_the_copy_is_out_of_date_and_st
         {"enabled": False, "due": True, "failure": None},   # switched off: leave alone
         {"enabled": True, "due": True, "failure": "offline"},  # failed recently: wait
     ] + [{"enabled": True, "due": False, "failure": None}] * 50)
-    monkeypatch.setattr(srv, "trend_status", lambda env: next(states))
+    monkeypatch.setattr(srv, "trend_status", lambda env, me=None: next(states))
     thread = app.server.start_trend_refresher(first_after=0.01, every=0.02)
     deadline = time.time() + 5
     while len(calls) < 1 and time.time() < deadline:

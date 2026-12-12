@@ -69,6 +69,17 @@ def source_view(data: Mapping[str, Any]) -> dict[str, str]:
     return {"kind": kind, "name": str(saved.get("name") or ""), "link": link}
 
 
+ROLES = ("brand", "clip", "niche", "trend")
+
+
+def _roles(raw: Any, tags: Any) -> dict[str, str]:
+    """What each hashtag is for, for the tags that are shown. A copy written before roles existed gives an empty answer."""
+    if not isinstance(raw, Mapping):
+        return {}
+    shown = set(_text_list(tags))
+    return {str(tag): str(role) for tag, role in raw.items() if str(tag) in shown and role in ROLES}
+
+
 def _social_view(copy: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if not copy:
         return None
@@ -83,6 +94,7 @@ def _social_view(copy: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "variants": variants,
         "hashtags": _text_list(copy.get("hashtags")),
         "trend_tags": _text_list(copy.get("trend_tags_used")),  # the ones that came from the live trend sources
+        "tag_roles": _roles(copy.get("hashtag_roles"), copy.get("hashtags")),  # what each tag is for: brand, clip, niche or trend
         "pinned_comment": str(copy.get("pinned_comment") or ""),
         "keywords": _text_list(copy.get("keywords")),
     }

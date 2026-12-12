@@ -37,7 +37,8 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 from urllib.parse import parse_qs, urlsplit
 
-from .. import config, drive, export, oauth, transcribe, trend_feeds
+from .. import config, drive, export, niches, oauth, plan, transcribe, trend_feeds
+from .. import creator as creator_mod
 from . import commands, google_link, jobs as jobs_module, sessions, settings, uploads
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -137,12 +138,13 @@ class _CountingReader:
         return data
 
 
-def trend_status(env: Mapping[str, str]) -> dict[str, Any]:
-    """Whether live trends are on, and how the last read of them went (from local files only)."""
+def trend_status(env: Mapping[str, str], me: creator_mod.Creator | None = None) -> dict[str, Any]:
+    """Whether live trends are on, and how the last read of them went (from local files only). ``me`` is the saved profile:
+    the sources are asked about the same things a run asks them about, so this describes the copy a run would use."""
     enabled = (env.get("CLIPPER_LIVE_TRENDS") or "1").strip().lower() not in ("0", "false", "no", "off")
-    niche = (env.get("CLIPPER_NICHE") or "").strip() or None
-    region = (env.get("CLIPPER_REGION") or "").strip() or None
-    return {"enabled": enabled, **trend_feeds.status(niche, region)}
+    niche = (env.get("CLIPPER_NICHE") or "").strip() or (me.search_text() if me else "") or None
+    region = (env.get("CLIPPER_REGION") or "").strip() or (me.region if me else "") or None
+    return {"enabled": enabled, **trend_feeds.status(niche, region, topics=me.topics if me else (), category=me.news_category() if me else None)}
 
 
 class ClipperServer(ThreadingHTTPServer):
@@ -182,7 +184,8 @@ class ClipperServer(ThreadingHTTPServer):
             while not self._stop.wait(wait):
                 wait = every
                 try:
-                    status = trend_status(_env_with_dotenv(self.project_dir))
+                    env = _env_with_dotenv(self.project_dir)
+                    status = trend_status(env, creator_mod.load(env, self.project_dir))
                     if status["enabled"] and status["due"] and not status["failure"]:
                         self.jobs.run_quick(["trends", "--live"], timeout=90)
                 except Exception:  # noqa: BLE001 - a background refresh must never take the app down
@@ -371,6 +374,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, self._state())
         if path == "/api/sessions":
             return self._json(200, {"sessions": sessions.list_sessions(self.server.out_dir)})
+        if path == "/api/creator":
+            return self._json(200, self._creator_answer())
+        if path == "/api/plan":
+            return self._json(200, plan.build(self._creator()).as_dict())
         if path == "/api/google/status":
             return self._json(200, self.server.google.status())
         if path == "/api/google/files":
@@ -409,7 +416,8 @@ class Handler(BaseHTTPRequestHandler):
         if not cookies.is_absolute():
             cookies = self.server.project_dir / cookies
         busy = self.server.jobs.running()
-        niche = (env.get("CLIPPER_NICHE") or "").strip()
+        me = self._creator(env)
+        niche = (env.get("CLIPPER_NICHE") or "").strip() or me.search_text()
         return {
             "ai": ai,
             "stt": transcribe.status(env),
@@ -420,7 +428,24 @@ class Handler(BaseHTTPRequestHandler):
             "niche": niche,
             "busy": busy.id if busy else None,
             "styles": list(commands.STYLES),
-            "trends": trend_status(env),
+            "trends": trend_status(env, me),
+            "creator": self._creator_view(me),
+        }
+
+    def _creator(self, env: Mapping[str, str] | None = None) -> creator_mod.Creator:
+        """The saved profile. Its folder is read the way jobs read it: a relative one means the project folder."""
+        return creator_mod.load(env if env is not None else _env_with_dotenv(self.server.project_dir), self.server.project_dir)
+
+    @staticmethod
+    def _creator_view(me: creator_mod.Creator) -> dict[str, Any]:
+        """What the page needs to know about the person: their choices, and what follows from them."""
+        return {
+            **me.as_dict(),
+            "saved": me.saved,
+            "labels": [p.label for p in me.packs()],
+            "style": me.suggested_style(),
+            "direction": me.direction_text(),
+            "broad_tags": list(me.broad_tags()),
         }
 
     # -- POST ----------------------------------------------------------------------------------
@@ -441,6 +466,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._check_trends()
         if path == "/api/settings":
             return self._save_settings(body)
+        if path == "/api/creator":
+            return self._save_creator(body)
         if path == "/api/google/connect":
             return self._google_connect()
         if path == "/api/google/disconnect":
@@ -461,6 +488,36 @@ class Handler(BaseHTTPRequestHandler):
         except jobs_module.JobBusy:
             return self._error(409, "CLIPPER is still working on another video. Wait for it, or cancel it first.")
         self._json(201, {"id": job.id})
+
+    # -- who the person is ----------------------------------------------------------------------
+
+    def _creator_answer(self, me: creator_mod.Creator | None = None) -> dict[str, Any]:
+        me = me if me is not None else self._creator()
+        return {
+            "creator": self._creator_view(me),
+            "niches": niches.catalogue(),
+            "platforms": creator_mod.PLATFORMS,
+            "limits": {
+                "niches": niches.MAX_NICHES, "topics": creator_mod.MAX_TOPICS, "avoid": creator_mod.MAX_AVOID,
+                "hashtags": [creator_mod.MIN_HASHTAGS, creator_mod.MAX_HASHTAGS], "posts_per_week": creator_mod.MAX_POSTS_PER_WEEK,
+                "about": creator_mod.ABOUT_CHARS, "voice": creator_mod.VOICE_CHARS, "call_to_action": creator_mod.CTA_CHARS,
+                "region": creator_mod.REGION_CHARS, "brand_tag": creator_mod.BRAND_CHARS, "topic": creator_mod.TOPIC_CHARS,
+            },
+            "plan": plan.build(me).as_dict(),
+        }
+
+    def _save_creator(self, body: Mapping[str, Any]) -> None:
+        """Save the profile the page sends. Every value is checked (creator.clean); a bad one is a 400 with a sentence and nothing is written."""
+        try:
+            me = creator_mod.clean(body)
+        except creator_mod.CreatorError as exc:
+            return self._error(400, str(exc))
+        env = _env_with_dotenv(self.server.project_dir)
+        try:
+            creator_mod.save(me, env, self.server.project_dir)
+        except OSError as exc:
+            return self._error(500, f"I couldn't save that on this computer ({exc.strerror or 'the folder is not writable'}).")
+        self._json(200, self._creator_answer(me))
 
     # -- keys and choices -------------------------------------------------------------------------
 
@@ -566,7 +623,8 @@ class Handler(BaseHTTPRequestHandler):
         """Read the live trend sources right now and say how each one went (the same as `clipper trends --live`)."""
         code, output = self.server.jobs.run_quick(["trends", "--live"], timeout=90)
         lines = [line.strip() for line in output.splitlines() if line.strip()]
-        self._json(200, {"ok": code == 0, "lines": lines[-40:], "status": trend_status(_env_with_dotenv(self.server.project_dir))})
+        env = _env_with_dotenv(self.server.project_dir)
+        self._json(200, {"ok": code == 0, "lines": lines[-40:], "status": trend_status(env, self._creator(env))})
 
     def _doctor(self, body: Mapping[str, Any]) -> None:
         args = ["doctor", *(["--check-ai"] if body.get("ai") is True else [])]

@@ -136,7 +136,7 @@ def fake_render(*, url, highlights, session_dir, options, ai):
     return {"results": results, "failed": []}
 
 
-def fake_social(highlight, ai, *, language, niche=None, trends=None):
+def fake_social(highlight, ai, *, language, niche=None, trends=None, creator=None):
     title = highlight["title"]
     return {
         "title": f"{title} (post)",

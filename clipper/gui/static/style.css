@@ -157,6 +157,7 @@ details.more .field-row { margin-top: 12px; }
 .drive { margin-top: 4px; }
 .drive-head { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 10px; }
 .searchfield, .keyfield { display: block; width: 100%; }
+.wide { display: block; width: 100%; }
 .sub { margin-top: 1.2em; }
 .steps-list { padding-left: 1.3em; margin: 12px 0; }
 .steps-list li { margin-bottom: 6px; }
@@ -226,6 +227,16 @@ video.clip { width: 100%; max-width: 230px; aspect-ratio: 9 / 16; background: #0
 .row.warn { border-color: var(--warn); background: var(--warn-soft); }
 .help h3 { margin-top: 1.2em; }
 .help code { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; font-size: 0.9em; }
+
+/* --- my plan ------------------------------------------------------------------------------- */
+
+.plan-section { margin-top: 20px; }
+.plan-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.plan-list li { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.plan-list .chip { margin: 0 6px; vertical-align: 1px; }
+.plan-list .says { display: block; margin-top: 2px; }
+.checks { display: flex; gap: 8px 22px; flex-wrap: wrap; margin-top: 4px; }
+.group { margin: 22px 0 -6px; font-size: 0.8rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 
 /* --- toast --------------------------------------------------------------------------------- */
 

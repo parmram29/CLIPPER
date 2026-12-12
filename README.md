@@ -5,9 +5,9 @@ Additions and modifications: Copyright (c) 2026 Parmanand Ramcharran.
 
 # CLIPPER
 
-Turn a long video into vertical clips for TikTok, Reels and Shorts, from the command line.
+Turn a long video into vertical clips for TikTok, Reels and Shorts, from the command line or from a point-and-click app on your own computer.
 
-Give it a YouTube link. It reads the transcript, asks an AI model which moments are worth clipping, cuts them to 9:16, adds word-by-word captions and a hook line, and writes a title, caption and hashtags for each clip. When it's done, everything is in one folder you can AirDrop to your phone.
+Give it a YouTube link, a video file (a stream recording, say) or a video from your Google Drive. It reads or listens to what's said, asks an AI model which moments are worth clipping, cuts them to 9:16, adds word-by-word captions and a hook line, and writes a title, caption and hashtags for each clip. Tell it once what you make (**My plan**) and the moments it looks for, the hashtags, the trends it reads and a weekly posting plan fit you. When it's done, everything is in one folder you can AirDrop to your phone.
 
 > **Built on top of an existing project.**
 > CLIPPER isn't written from scratch. It's built on top of
@@ -21,14 +21,14 @@ Give it a YouTube link. It reads the transcript, asks an AI model which moments 
 
 ## What happens when you run it
 
-1. It fetches the video's captions from YouTube, with word timings.
+1. It gets the words. For a YouTube link that's the video's captions, with word timings. For a file or a Drive video it listens to the sound (speech-to-text).
 2. An AI model reads the transcript and picks the best moments, each one to two minutes long, and scores how likely people are to watch, share and argue about them.
 3. It downloads just those sections (not the whole video) and crops them to vertical.
 4. It burns in word-by-word captions and a hook line at the start.
 5. It writes a cover title, three caption options, hashtags, search keywords and a pinned comment for each clip.
 6. If you ask, it copies the finished clips into one folder.
 
-The video needs captions on YouTube. Auto-generated ones are fine, but there's no speech-to-text yet, so a video with no captions at all won't work.
+A YouTube link needs captions on YouTube; auto-generated ones are fine. A video file or a Drive video needs none, because CLIPPER listens to it: that needs a speech-to-text key or a free local model, see [Videos without captions](#videos-without-captions-files-and-google-drive). A YouTube link with no captions at all still fails: CLIPPER doesn't listen to those yet.
 
 ## Quick start
 
@@ -54,10 +54,27 @@ You need at least your AI key.
 | `CLIPPER_EFFORT` | How hard Claude thinks before it answers: `low`, `medium`, `high`, `xhigh` or `max`. Optional. Left empty it uses the model's own default (`medium` on `claude-opus-5-5` and `claude-haiku-5-5`, `high` on most others). `low` makes Claude think less, which is quicker and cheaper; `high` and above think more. |
 | `CLIPPER_MAX_FPS` | Frames per second a clip keeps. The default is `30`: 60 fps footage is thinned to 30, which halves the work. `off` keeps the source's rate. Optional. |
 | `CLIPPER_MAX_HEIGHT` | The tallest video to download for a clip. The default is `720` for the centered layout and `1080` otherwise. Set `1080` for the sharpest centered clips. Optional. |
-| `CLIPPER_NICHE` | What your account is about, like `reality TV drama`. Optional. Used for captions. |
-| `CLIPPER_REGION` | Where your audience is, like `United States`. Optional. Only used if you turn trend research on. |
+| `CLIPPER_NICHE` | What your account is about, like `reality TV drama`. Optional. Used for captions and for what the trend sources are asked about. Beats what you saved in **My plan** for one run. |
+| `CLIPPER_REGION` | Where your audience is, like `United States`. Optional. Picks the country for Google Trends and news. Beats **My plan**'s country. |
+| `CLIPPER_DATA_DIR` | Where CLIPPER keeps your Google sign-in and your **My plan** profile. Default `.clipper` in the project folder. Optional. |
 
 The key is for Anthropic's API, which is billed separately from a Claude.ai subscription: make the key in the Console and add a few dollars of credit there. (Claude Max, Ultra and Team plans include monthly API credits that you claim by linking a Console organization to the plan; Free and Pro plans don't. See [API credits for subscribers](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers).) Prices are per million tokens: `claude-opus-5-5` is $4 in and $20 out, `claude-sonnet-5-5` $2 and $10, `claude-haiku-5-5` $0.10 and $0.50 (for prompts up to 100,000 tokens), as listed on Anthropic's [pricing page](https://platform.claude.com/docs/en/about-claude/pricing) on 2026-11-20. Claude thinks before it answers, and that thinking is billed as output tokens. After every run CLIPPER prints the real token counts (`AI token usage`), so you can work out what a run cost.
+
+### Your own key, what a run costs, and the $2.99 question
+
+CLIPPER runs on your computer with **your own Claude key**: you pay Anthropic directly for what you use, and the key goes nowhere but to Anthropic. You can paste it into the app's **Setup** page instead of editing `.env`, and choose the model there.
+
+What a run costs, for finding the moments and writing the captions of 8 clips. This is an **estimate, not a measurement**: Anthropic's prices from the page linked above, a made-up transcript of the stated length (random words at 150 a minute, cut into lines and windows by CLIPPER's own code, with its real prompt), 3.6 characters per token, and 2,000 thinking tokens per call. It has not been checked against a real bill.
+
+| Video | Opus 5.5 (default) | Sonnet 5.5 | Haiku 5.5 |
+|---|---|---|---|
+| 1 hour | $1.01 | $0.50 | $0.03 |
+| 3 hours | $1.61 | $0.80 | $0.04 |
+| 6 hours | $2.50 | $1.25 | $0.06 |
+
+If Claude thinks as long as CLIPPER lets it (12,000 tokens per call), 3 hours on Opus comes to about $4.81. Listening to a recording is billed separately by the speech service, or is free with local Whisper. After every run CLIPPER prints the real token counts, so you can check these numbers against your own usage. Sonnet and Haiku are cheaper but have **not** been tried on finding moments: run one video on each and compare before you trust them.
+
+**A hosted plan ("$2.99 a month, no key needed") is not built.** Bring-your-own-key is what exists. A paid plan would need things this project doesn't have: accounts, a payment provider, a server that holds the key and counts each person's use, and caps. And the numbers above say the price would only work with a cheaper default model: one 3-hour stream costs about $1.61 on Opus (up to about $4.81), against $2.99 a month before payment fees and server costs, so a streamer who goes live a few times a week would cost many times the fee. On Haiku the AI cost would be pennies, but whether Haiku picks good moments is untested. (Card fees of about 2.9% plus 30 cents per charge are from memory, not checked.) The sensible order is to test Haiku and Sonnet on real streams first, then decide.
 
 **Using a different AI service.** Any OpenAI-compatible service still works (Alibaba's Qwen, OpenAI, a local server). Put that service's own key in `CLIPPER_API_KEY`, and set `CLIPPER_BASE_URL` to its address and `CLIPPER_MODEL` to its model. For Alibaba (Singapore) that's `CLIPPER_BASE_URL=https://dashscope-intl.aliyuncs.com/compatible-mode/v1` and `CLIPPER_MODEL=qwen-plus`; Alibaba keys belong to a region, and a Beijing key needs `https://dashscope.aliyuncs.com/compatible-mode/v1`.
 
@@ -100,15 +117,88 @@ For a shortcut on the Desktop, right-click `CLIPPER.command`, choose **Make Alia
 
 Under the hood the app runs the same `clipper` commands, so it and the Terminal never disagree. It runs only on your computer (it listens on `127.0.0.1`, never the network), lets in only the browser tab the launcher opened, and needs nothing beyond what CLIPPER already uses. From a Terminal, `clipper gui` starts it too.
 
+### Videos without captions: files and Google Drive
+
+A YouTube link comes with captions. A recording on your computer, or a video in your Drive, doesn't, so CLIPPER listens to it. Pick one way:
+
+| Way | Set up | Cost |
+|---|---|---|
+| A speech-to-text service (OpenAI or Groq) | Put its key in `CLIPPER_STT_API_KEY`, or in the app's **Setup** page, which fills in the address and model for you | Billed by that service. Their prices weren't reachable when this was written, so check them. |
+| Whisper on your own computer | `pip install faster-whisper` (or `pip install "clipper[stt]"`) | Free, private, slower on a laptop. The first use downloads a model. |
+
+Your Claude key is never sent to a speech service: it has its own key. A long recording is split into pieces and each finished piece is saved, so if it stops at 90% it carries on from there and you aren't charged twice. The finished transcript is kept for the next run on the same file.
+
+```bash
+clipper run ~/Movies/friday-stream.mp4 --top 5
+clipper run drive:<file id> --top 5        # a file in your Google Drive (or paste its share link)
+```
+
+In the app, the **Video file** tab takes a recording from your computer and the **Google Drive** tab lists your Drive videos. A copy is kept under `out/uploads/`, so you can delete it from the Setup page when you're done.
+
+The settings, all optional (full descriptions in `.env.example`): `CLIPPER_STT` (`auto`, `api`, `local` or `off`), `CLIPPER_STT_API_KEY`, `CLIPPER_STT_BASE_URL`, `CLIPPER_STT_MODEL`, `CLIPPER_STT_LOCAL_MODEL`, `CLIPPER_STT_DEVICE`, `CLIPPER_LANGUAGE` (the spoken language as a two-letter code like `en`, if it isn't detected correctly) and `CLIPPER_AUDIO_TRACK` (which sound track of a recording to listen to: 0 is the first, 1 the second, which is where some stream recordings keep your voice).
+
+**Not checked:** I couldn't reach OpenAI's or Groq's documentation from where this was built. The service addresses and model names CLIPPER fills in (OpenAI `https://api.openai.com/v1` with `whisper-1`; Groq `https://api.groq.com/openai/v1` with `whisper-large-v3-turbo`) are from memory, and no real speech service was ever called: the listening code is tested against a stand-in. If one of them is wrong, the app shows the service's own error and you can type the right address in `.env`.
+
+### Google Drive (optional)
+
+Only needed if your recordings live in Drive. CLIPPER signs in the way Google documents for programs that run on your own computer (an OAuth "Desktop app" client, PKCE, a redirect back to `127.0.0.1`) and asks only to **view** your files (`drive.readonly`): it can't change or delete anything. It never sees your Google password, and the sign-in is kept in `.clipper/google_token.json`, readable only by you. You make the client once, about five minutes:
+
+1. Go to [console.cloud.google.com](https://console.cloud.google.com) and make a project (any name).
+2. APIs & Services, then Library: turn on **Google Drive API**.
+3. OAuth consent screen: choose **External**, fill in the app name and your email, and under **Test users** add your own Google address (and a friend's, if they'll use it too).
+4. Credentials, then Create credentials, then **OAuth client ID**, type **Desktop app**.
+5. Put the client ID and secret in the app's **Setup** page (or `.env`: `CLIPPER_GOOGLE_CLIENT_ID` and `CLIPPER_GOOGLE_CLIENT_SECRET`).
+6. Press **Connect** in the app, or run `clipper drive login`. Google says the app isn't verified, which is expected for your own app: choose Advanced, then Continue.
+
+`clipper drive ls` lists your videos, `clipper drive get` downloads one, `clipper drive logout` disconnects and tells Google to forget the permission.
+
+**What was and wasn't checked.** Checked: the sign-in code reproduces the worked example in RFC 7636 (the PKCE standard), the addresses and field names match Google's published discovery documents for sign-in and for the Drive API (both fetched), and the whole flow runs against a stand-in Google on this computer, including a refused sign-in, a stolen or repeated `state`, a refresh, and a download that breaks half-way and resumes. **Not checked:** a real sign-in, and the Cloud Console steps above and Google's rules (a "testing" app is limited to 100 test users and its sign-in expires after about a week; a published app that asks for `drive.readonly` needs Google's review). Those are from memory because Google's help pages weren't reachable from here.
+
+## Make it fit you: My plan
+
+Open **My plan** in the app (or use `clipper me`). Tell CLIPPER once what you make and the rest of the app follows. All of it is optional and stays on your computer, in `.clipper/creator.json` (no secrets in it):
+
+- **Up to three niches** from 14 ready-made ones: gaming (funny, competitive, story and horror), IRL and Just Chatting, reactions, podcasts, reality TV, comedy, sports, fitness, cooking, music, tech and education, business. Each is plain data in `clipper/niches.py`: what usually makes a good clip in that kind of content, a broad hashtag, how to set a caption up, what to be careful about, and which news feeds to read. They're CLIPPER's own judgment of common practice, labelled that way, not measured and not something a platform has published.
+- **What you cover** (GTA 6, Fortnite): the news and search sources are asked about these, not only about the video's title (a stream's title rarely says what's in it).
+- **Your country**, **your own hashtag** (put on every clip), **how you talk**, **words to never use**, **what your pinned comment points to**, **where you post** and **how many hashtags** (3 to 5, default 4).
+
+What changes when you do: captions are written in your voice, with your tag and without the words you banned; the trend sources are asked about your topics and read the news feeds that fit your niche; the new-clips page starts on the style that suits your niche; and **My plan** shows a plan built from your answers: what to clip, how to write each post, a weekly routine, and what to be careful about. A flag or setting you give for one run (`--niche`, `CLIPPER_NICHE`, `--region`) still beats what's saved.
+
+**Every line of the plan says how sure it is**: *Platform guidance* (something a platform said, with a link to the page), *Common practice* (what people who make this content repeat; nobody has proved it), *CLIPPER's starting point* (a number or choice made here so there's somewhere to start; no platform publishes an ideal number of hashtags or posts) or *A way to find out* (a method for learning what works on your own account, which is the part that matters most). The platform lines come from a web search's summary of three pages (TikTok's newsroom, Instagram for Creators and YouTube Help). **I couldn't open those pages from where this was built**, so the plan quotes no wording and links to each page: open them and check, because pages change. The same plan prints from the Terminal with `clipper plan`.
+
+```bash
+clipper me --niches gaming-funny --topics "GTA 6, Fortnite" --country "United States" --brand-tag MyStream --platforms tiktok,shorts
+clipper me --list        # the niches you can pick
+clipper plan
+```
+
+### Sharing it with a friend
+
+There's no hosted CLIPPER and no CLIPPER account: each person runs their own copy on their own computer with their own keys, which also means their videos, their Google sign-in and their key stay on their computer. To set a friend up: they install it ([Quick start](#quick-start)), paste their own Claude key and a speech-to-text key on the Setup page, fill in **My plan**, and drop in their recordings. For Google Drive they either make their own client (the six steps above) or you add their Google address as a test user on yours and share its client ID and secret with them. Those two options are from memory of Google's rules, not checked here.
+
+## Streamer guide: from one long recording to a week of posts
+
+This is the routine CLIPPER is built around.
+
+1. **Once:** fill in **My plan** (a minute). It decides what the rest of this uses.
+2. **After every stream:** drop the recording into the **Video file** tab, or pick it from **Google Drive**, or run `clipper run path/to/stream.mp4 --top 5`. Long recordings are fine.
+3. **The first few times, choose the moments yourself.** Tick "Let me choose the moments myself" to see everything it found with its reasons. Your taste decides; the AI's score is only an opinion.
+4. **Copy each clip's three captions** (a tease, a question and a hot take), its few hashtags and its pinned comment, or use "Copy to Desktop folder" and AirDrop the clips to your phone.
+5. **Spread the week.** Post about as many clips as your plan says, a few a day, rather than all at once.
+6. **Once a week, look at your own numbers.** Compare each clip with your own last ten, not with other creators. Change one thing at a time (the tease caption on some clips, the question on others) and give each version five or more clips before deciding. One clip proves nothing.
+7. **Feed what you learn back in.** Write it in the box that says what to look for ("more reactions, shorter setups"), or press "Fill in from my niche" to start from the moments your niche usually makes good.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `clipper gui` | Opens the point-and-click app in your browser (same as double-clicking `CLIPPER.command`). |
 | `clipper doctor` | Checks your setup. Add `--check-ai` to test the AI key. |
-| `clipper find URL` | Picks highlights and saves them as a session. |
+| `clipper me` / `clipper plan` | See or change who you are (niches, topics, country, hashtags) and print your plan. `clipper me --list` shows the niches. |
+| `clipper drive login` / `ls` / `get` / `logout` / `status` | Connect Google Drive, list your videos, download one, disconnect. |
+| `clipper find URL` | Picks highlights and saves them as a session. `URL` can also be a video file, or `drive:<id>` for a file in your Drive. |
 | `clipper process SESSION` | Renders clips from a saved session. |
-| `clipper run URL` | `find` and `process` in one go. |
+| `clipper run URL` | `find` and `process` in one go. Takes the same kinds of source as `find`. |
 | `clipper social SESSION` | Writes (or rewrites) titles, captions and hashtags. |
 | `clipper export SESSION` | Copies finished clips into one folder, each with a matching `.txt` of its captions and hashtags. |
 | `clipper check SESSION` | Checks that most of the picks are drama scenes (6 of 8 by default). Add `--rejudge` to score picks you already have. Exit status 1 if it fails. |
@@ -158,9 +248,18 @@ A video longer than about 37 minutes isn't sent to the model in one piece. CLIPP
 
 ## Captions, hashtags and trends
 
-Each clip gets a cover title, three caption options, 3 to 5 hashtags, a few search keywords, and a pinned comment. The three captions take different angles, a tease, a question and a hot take, so you can try them against each other. Each one is under 150 characters with the hook at the start and no spoilers. It all lands in `<session>/social/`, and `clipper export` gives every clip a matching `.txt` (same name as the video) with its captions and hashtags, plus a `captions.txt` holding all of them.
+Each clip gets a cover title, three caption options, a few hashtags (4 by default, 3 to 5 as you choose), a few search keywords, and a pinned comment. The three captions take different angles, a tease, a question and a hot take, so you can try them against each other. Each one is under 150 characters with the hook at the start and no spoilers. It all lands in `<session>/social/`, and `clipper export` gives every clip a matching `.txt` (same name as the video) with its captions and hashtags, plus a `captions.txt` holding all of them.
 
 The thinking behind them comes from secondary sources, not TikTok itself (TikTok's own explanation wasn't reachable when this was built). Videos seem to spread when people watch to the end, replay, share and comment, and the first seconds matter a lot. Nobody outside TikTok knows the real weights, so there are no numbers in the prompt. A caption can't rescue a weak clip. It can set up the first seconds, add words people search for, and invite a reply. The length limits are this project's choices, not TikTok rules.
+
+### Fewer, smarter hashtags
+
+The AI proposes tags and CLIPPER decides which ones a clip gets (`choose_hashtags` in `clipper/social.py`):
+
+- **4 per clip by default**, 3 to 5 as you choose in **My plan**. That number is CLIPPER's own choice: none of TikTok, Instagram or YouTube publishes an ideal number (the sources are linked in **My plan**), and tags that don't fit a clip can do more harm than good.
+- **In this order:** your own tag (counted in the total), one tag about what happens in this clip, one broad tag for your niche, **at most one** tag from what's trending right now (only if the AI judged that it truly fits the clip), then more tags about the clip if there's room.
+- **Dropped automatically:** `#fyp`, `#foryou`, `#foryoupage`, `#viral`, `#trending` and similar filler, anything on your "never use" list, and very long tags.
+- **Honest labels.** In the app a green tag came from the live trend sources, and each tag says what it's for when you hover over it. A tag that's only on the source video is not called trending: the video's own tags are offered to the caption writer, but a tag counts as current only if another source also reports it or it matches something hot.
 
 ### Trends: what's hot right now, read on its own
 
@@ -168,21 +267,22 @@ Hashtags work best when they match what people are looking at *today*, so CLIPPE
 
 | Source | What it tells us |
 |---|---|
-| Google Trends, Wikipedia's most-read pages, Bluesky and Mastodon trending, entertainment and gaming news | what's hot for everyone |
+| Google Trends, Wikipedia's most-read pages, Bluesky and Mastodon trending, and news feeds that fit your niche (entertainment, gaming, sports, tech, music or food; a niche with no feeds, like fitness or business, skips this source) | what's hot for everyone |
 | Google News and Bing News, Google and Bing search suggestions, YouTube's newest videos on the topic | what's being said and searched about *your niche and this video* |
 | The video's own tags and hashtags | what the show or streamer already calls it |
 | Websites you add (`clipper trends --init-sites`) | any trend or virality site you use |
 
-Something that shows up in several independent sources ranks above something one source says, and something hot that is also about your topic ranks highest. The caption writer is told to use a trend only when it fits the clip, and to skip tags like #fyp.
+Something that shows up in several independent sources ranks above something one source says, and something hot that is also about your topic ranks highest. The caption writer is told to use a trend only when it fits the clip, and to skip tags like #fyp; CLIPPER removes those itself afterwards, and news items older than three days are ignored when the feed says when they were published (an item with no date is kept). With **My plan** filled in, the sources are asked about what you cover, not only about the video's title.
 
-**What this is not: it doesn't read TikTok.** TikTok publishes no trends feed. Its Creative Center shows an anonymous visitor only a few hashtags and has no public API, and reading the For You page automatically needs a logged-in session, which TikTok's terms forbid and which can get the account limited. CLIPPER never touches TikTok or your account. Hashtags also don't make a video spread by themselves: viewers watching to the end matters far more, and TikTok's own advice is that tags like #fyp don't help.
+**What this is not: it doesn't read TikTok.** TikTok publishes no trends feed. Its Creative Center shows an anonymous visitor only a few hashtags and has no public API, and reading the For You page automatically needs a logged-in session, which TikTok's terms forbid and which can get the account limited. CLIPPER never touches TikTok or your account. Hashtags also don't make a video spread by themselves: viewers watching to the end matters far more. TikTok's newsroom says tags like #FYP, #ForYou and #ForYouPage work like any other hashtag, so they don't necessarily improve a video's chances, and that more hashtags don't guarantee a wider reach ([TikTok Newsroom: 5 tips for TikTok creators](https://newsroom.tiktok.com/5-tips-for-tiktok-creators?lang=en)). I read a web search's summary of that page, not the page itself, because it wasn't reachable from where this was built, so open it to check the exact wording.
 
 **Honest status: not yet checked against the live sites.** These sources couldn't be reached from where this was built, so they were tested against realistic samples, not the real feeds. Run `clipper trends --live` (or press "Check the trend sources" on the app's Setup page) to see in plain words how each source went on your computer. A source that fails is skipped, and nothing here can stop a run.
 
 - **Add sites you trust:** `clipper trends --init-sites` makes `trend_sites.txt`. One address per line, with `{query}` replaced by your video's topic. Each page is read politely: CLIPPER says who it is, sends no login, obeys the site's robots.txt, and reads it at most every few hours. A page that needs a login, or fills itself in with JavaScript, gives nothing, and the check says so. A site can add hashtags and supporting text, but it can't put an invented trend at the top by itself.
 - **Choose sources:** `CLIPPER_TREND_SOURCES=default,reddit` (Reddit is opt-in because it restricts automated access). `CLIPPER_LIVE_TRENDS=0` turns all of this off, and `--no-auto-trends` skips it for one run.
 - **Your own list always wins:** run `clipper trends --init` and fill in `trends.txt`.
-- **Country:** `CLIPPER_REGION` ("United States", "UK", ...) picks the country for Google Trends and news.
+- **Country:** `CLIPPER_REGION` ("United States", "UK", ...) or the country in **My plan** picks the country for Google Trends and news.
+- **Feeds I couldn't reach:** the sports, tech, music and food news feeds (ESPN, BBC Sport, CBS Sports, TechCrunch, The Verge, Ars Technica, Billboard, Rolling Stone, Pitchfork, Eater, Bon Appétit) were added from memory, and none of them was reachable from where this was built. A dead address is reported and skipped; it can't stop a run.
 
 #### The older AI web research (experimental, off)
 
@@ -218,13 +318,16 @@ Checked by hand, on an Intel MacBook Air: setup, `doctor`, and one real episode 
 
 Claude is covered by automated tests, and has not been tried on a live Anthropic account yet. The tests use the real `anthropic` library against a local stand-in server that answers with Anthropic's streaming format and error formats, and they check what is sent (no temperature, room to think, the key in one place), how replies and refusals are read, and what each error says. They can't show that Anthropic accepts every request, so the first real run is the real check: `clipper doctor --check-ai` makes one tiny call.
 
-Covered by automated tests only, so not yet run on real videos with a live model: long-video windows and re-scoring, the `viral` prompt, titles and captions, live trends, export, the review sheet, `eval`, and the app. The tests run against a small fake AI server and synthetic video, so they check the logic, not how good the AI's choices are. That's what `clipper eval` is for.
+Covered by automated tests only, so not yet run on real videos with a live model: long-video windows and re-scoring, the `viral` prompt, titles and captions, live trends, export, the review sheet, `eval`, and the app. The same goes for the newest parts, which have never touched a real Google account or a real speech service: sign-in and Drive downloads (tested against a stand-in Google), listening to a recording (tested with a fake transcriber and synthetic audio), the file upload, **My plan**, and the hashtag rules (tested on the code, not on how well the tags perform). The app's new pages were driven in a real headless Chromium against the stand-in pipeline, in light, dark and phone widths. The tests run against a small fake AI server and synthetic video, so they check the logic, not how good the AI's choices are. That's what `clipper eval` is for.
 
 Known gaps:
 
-- Videos need YouTube captions. There's no speech-to-text fallback yet.
+- A YouTube link with no captions still fails. Speech-to-text is used for files and Drive videos only; sending a link's audio to it is not built.
 - The app has been tried in a headless Chrome-style browser against a stand-in for the pipeline, not yet on a Mac in Safari with real videos. Clip playback uses the browser's own player, which I couldn't test here.
-- The app takes a YouTube link, not a file from your computer or a Twitch link, for the same captions reason.
+- The app takes a YouTube link, a Google Drive link, a file you upload, or a video picked from your Drive. Twitch and other sites aren't supported.
+- There's no hosted version, no accounts and no payments (see [the $2.99 question](#your-own-key-what-a-run-costs-and-the-299-question)). Each person runs their own copy.
+- Niches are the 14 ready-made ones plus your own words. CLIPPER doesn't build a new niche with AI, and the niche packs are its own judgment of common practice, not measured results.
+- It doesn't read audio loudness or crowd noise to find hype moments; moments come from the words.
 - Clip length is fixed at roughly one to two minutes.
 - The live trend sources haven't been checked against the real sites yet, only against samples (see [Trends](#trends-whats-hot-right-now-read-on-its-own)); `clipper trends --live` shows how each one goes on your computer. The older AI web research doesn't return usable results.
 - Posting is manual. TikTok's API only allows private posts until an app is audited.
@@ -236,7 +339,11 @@ Run `clipper doctor` first. Most problems show up there.
 
 **`clipper: command not found`**: activate the environment with `source .venv/bin/activate`. If you moved or renamed the project folder (dragging it to another folder in VS Code counts), that won't be enough: the environment remembers the folder it was built in, so its launchers and `activate` script still point at the old location. Open a terminal inside the project folder and rebuild it with `[ -f setup.sh ] && rm -rf .venv && bash setup.sh`. Your `.env`, clips and sessions aren't touched, because only the `.venv` folder is removed. Until then, `.venv/bin/python -m clipper ...` run from inside the project folder still works.
 
-**`No subtitle available`**: the video has no captions, not even auto-generated ones. Try another video.
+**`No subtitle available`**: the YouTube video has no captions, not even auto-generated ones. Try another video, or download it yourself and give CLIPPER the file: a file is listened to instead.
+
+**"Nothing is set up to listen to videos"**: a video file has no captions to read, so CLIPPER needs a speech-to-text key (`CLIPPER_STT_API_KEY`, on the Setup page) or the free local option (`pip install faster-whisper`). See [Videos without captions](#videos-without-captions-files-and-google-drive).
+
+**Google says the app is blocked, or access was denied**: your Google address has to be listed under **Test users** on the OAuth consent screen of your Cloud project (step 3 under [Google Drive](#google-drive-optional)). That's what I recall Google requiring for an app in testing mode; I couldn't check Google's pages from here. The app's Setup page shows Google's own reason when it has one.
 
 **YouTube says 403 or the cookies are stale**: export a fresh `cookies.txt`.
 
@@ -270,7 +377,7 @@ This repo is public, so it's set up so that nothing private can end up in it.
 
 - **Your key and cookies stay on your computer.** `.env` and cookie files are git-ignored, including the usual names (`cookies.txt`, `www.youtube.com_cookies.txt`, JSON exports) and private keys. `tests/test_repo_hygiene.py` fails if that stops being true, or if any file that isn't git-ignored contains something shaped like an API key, a private key or a cookie line.
 - **Treat the cookies file like a password.** Whoever has it can use your YouTube login. Don't commit it, email it or paste it into a chat. If you've shared it anywhere, signing out of YouTube everywhere (or changing your Google password) makes it useless.
-- **Where your data goes.** `yt-dlp` talks to YouTube, using your cookies. The transcript of each video goes to the AI service you set in `.env` (Anthropic's Claude by default). If MediaPipe is installed, its face model is downloaded once from Google. CLIPPER itself sends nothing else anywhere and has no telemetry.
+- **Where your data goes.** `yt-dlp` talks to YouTube, using your cookies. The transcript of each video goes to the AI service you set in `.env` (Anthropic's Claude by default). If MediaPipe is installed, its face model is downloaded once from Google. If you use a speech-to-text service, the audio of your recording goes to it (in pieces), with its own key; with local Whisper nothing leaves your computer. If you connect Google Drive, CLIPPER talks to Google from your computer, asks only to view files, and keeps the sign-in in `.clipper/google_token.json` (readable only by you, git-ignored); `clipper drive logout` or the Disconnect button also tells Google to forget it. Your **My plan** answers are saved in `.clipper/creator.json` and go nowhere except into the prompts sent to your AI service. CLIPPER itself sends nothing else anywhere and has no telemetry.
 - **Dependencies are checked.** `pyproject.toml` only allows versions of its dependencies that had no known security advisory when they were last checked (the date is in the file), and `requirements.txt` pins the exact versions the tests pass on. To check your own install, run `pip install pip-audit` and then `pip-audit`. `setup.sh` installs prebuilt packages only, so no third-party package gets compiled or runs its own build script on your machine.
 
 ## Credits and license
@@ -291,6 +398,9 @@ The work is split like this:
 | The `viral` prompt, profiles and the drama check | `viral_prompt.py`, `profiles.py`, `drama.py` | added here |
 | Titles, captions, hashtags, trends | `social.py`, `trends.py`, `trend_research.py`, `llm.py` | added here |
 | Review sheet, export, rating check | `review.py`, `export.py`, `evaluation.py` | added here |
+| Videos from a file or Google Drive, speech-to-text, Google sign-in | `sources.py`, `local_media.py`, `transcribe.py`, `oauth.py`, `drive.py`, `google_http.py` | added here |
+| Niches, your profile, your plan | `niches.py`, `creator.py`, `plan.py` | added here |
+| The point-and-click app | `gui/`, `CLIPPER.command` | added here |
 | Setup script, config, pinned dependencies, tests | `setup.sh`, `pyproject.toml`, `requirements.txt`, `tests/` | added here |
 
 What was dropped from the original: its desktop app, the in-app wallet, the Repliz uploader, and the Windows packaging. [UPSTREAM.md](UPSTREAM.md) has the full list of what was kept, dropped and changed, including every edit made to the original code.

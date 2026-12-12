@@ -156,7 +156,7 @@
   }
 
   function markNav(hash) {
-    const key = hash.startsWith("#/setup") ? "setup" : hash.startsWith("#/session") ? "sessions" : hash === "#/" || hash === "#" || hash.startsWith("#/job") ? "home" : "";
+    const key = hash.startsWith("#/setup") ? "setup" : hash.startsWith("#/plan") ? "plan" : hash.startsWith("#/session") ? "sessions" : hash === "#/" || hash === "#" || hash.startsWith("#/job") ? "home" : "";
     for (const link of document.querySelectorAll("[data-nav]")) {
       if (link.dataset.nav === key) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
@@ -414,7 +414,9 @@
 
   async function homeView(isCurrent) {
     const saved = loadOptions();
-    const chosenStyle = STYLES.some(([k]) => k === saved.style) ? saved.style : "drama";
+    const mine = (info && info.creator) || {};
+    const fromProfile = STYLES.some(([k]) => k === mine.style) ? mine.style : "drama"; // what suits the niche they chose, until they pick one themselves
+    const chosenStyle = STYLES.some(([k]) => k === saved.style) ? saved.style : fromProfile;
     let tab = SOURCES.some(([k]) => k === saved.source) ? saved.source : "link";
     const picked = { file: null, drive: null }; // the video chosen on each tab: {id, name, facts}
     let sending = null; // the upload under way, if any
@@ -606,6 +608,13 @@
     }
 
     const notices = [];
+    if (info && info.creator && !info.creator.saved) {
+      notices.push(
+        h("div", { class: "notice" }, h("strong", {}, "Make it fit you"),
+          "Tell CLIPPER what you make, once, and the captions, hashtags and trends fit you, with a plan to follow. ",
+          h("a", { href: "#/plan" }, "Set up My plan"), " (about a minute)."),
+      );
+    }
     if (info && (!info.ai.configured || !info.cookies.found)) {
       notices.push(
         h("div", { class: "notice warn" }, h("strong", {}, "Almost ready"),
@@ -623,7 +632,9 @@
       h("div", { class: "mt" }, h("label", { class: "check" }, chooseBox, h("span", {}, "Let me choose the moments myself ", h("span", { class: "muted" }, "(I'll show you everything it found first)")))),
       h("details", { class: "more" }, h("summary", {}, "More options"),
         h("div", { class: "field-row" },
-          h("div", {}, h("label", { class: "field", for: "direction" }, "Anything specific to look for?"), directionInput),
+          h("div", {}, h("label", { class: "field", for: "direction" }, "Anything specific to look for?"), directionInput,
+            mine.direction ? h("button", { class: "btn small mt-s", type: "button", onclick: () => { directionInput.value = mine.direction; directionInput.focus(); } },
+              "Fill in from my niche") : null),
           h("div", {}, h("label", { class: "field", for: "background" }, "Behind the video"), backgroundSelect)),
         h("div", { class: "field-row" },
           h("label", { class: "check" }, captionsBox, h("span", {}, "Burn captions into the video")),
@@ -795,6 +806,17 @@
       h("button", { class: "btn small", type: "button", onclick: () => copyText(text, `${label} copied`) }, buttonText || "Copy"));
   }
 
+  const TAG_ROLES = {
+    brand: "Your own tag",
+    niche: "A broad tag for your niche",
+    trend: "From the live trend sources: it is being talked about right now",
+    clip: "About what happens in this clip",
+  };
+  function tagChip(tag, copy) {
+    const role = (copy.tag_roles && copy.tag_roles[tag]) || (copy.trend_tags.includes(tag) ? "trend" : "");
+    return h("span", { class: "chip" + (role === "trend" ? " good" : ""), title: TAG_ROLES[role] || null }, `#${tag}`);
+  }
+
   function socialBlock(pick) {
     const copy = pick.social;
     if (!copy) return h("p", { class: "muted small" }, "No caption written for this clip yet.");
@@ -805,7 +827,7 @@
     return h("div", {},
       variants.map((v, i) => copyRow(label(v, i), `${v.caption} ${tagLine}`.trim(), "Copy caption + hashtags")),
       tags.length ? h("div", { class: "copyrow" },
-        h("div", { class: "text" }, h("span", { class: "lbl" }, "Hashtags"), h("div", { class: "hashtags" }, copy.hashtags.map((t) => h("span", { class: "chip" + (copy.trend_tags.includes(t) ? " good" : ""), title: copy.trend_tags.includes(t) ? "From the live trend sources" : null }, `#${t}`)))),
+        h("div", { class: "text" }, h("span", { class: "lbl" }, "Hashtags"), h("div", { class: "hashtags" }, copy.hashtags.map((t) => tagChip(t, copy)))),
         h("button", { class: "btn small", type: "button", onclick: () => copyText(tagLine, "Hashtags copied") }, "Copy hashtags")) : null,
       copy.pinned_comment ? copyRow("Pinned comment", copy.pinned_comment) : null,
       copy.keywords.length ? h("p", { class: "small muted" }, "Search words: ", copy.keywords.join(", ")) : null);
@@ -912,6 +934,138 @@
   }
 
   // ---------------------------------------------------------------------------------------------
+  // my plan: who you are, and what to do about it
+
+  function planCard(plan) {
+    return h("div", { class: "card", id: "plan" },
+      h("h2", {}, plan.headline),
+      plan.sections.map((section) => h("section", { class: "plan-section" },
+        h("h3", { class: "sub" }, section.title),
+        section.intro ? h("p", { class: "muted" }, section.intro) : null,
+        h("ul", { class: "plan-list" }, section.items.map((item) => h("li", {},
+          h("span", {}, item.text),
+          h("span", { class: "chip plain" }, item.basis_label),
+          item.url ? h("a", { class: "small", href: item.url, target: "_blank", rel: "noopener noreferrer" }, `${item.source} ↗`) : null))))),
+      h("h3", { class: "sub" }, "How sure is this?"),
+      h("p", { class: "muted" }, plan.note),
+      h("ul", { class: "plan-list" }, plan.sources.map((source) => h("li", {},
+        h("a", { href: source.url, target: "_blank", rel: "noopener noreferrer" }, `${source.name} ↗`),
+        h("span", { class: "says small muted" }, source.says)))));
+  }
+
+  const HASHTAG_CHOICES = [
+    [3, "Three", "Tight: only what fits best."],
+    [4, "Four", "CLIPPER's usual mix."],
+    [5, "Five", "The most a clip can have."],
+  ];
+
+  async function planView(isCurrent) {
+    const data = await api.get("/api/creator");
+    if (!isCurrent()) return undefined;
+    const me = data.creator;
+    const limits = data.limits;
+    const problem = problemLine();
+    const text = (id, label, value, placeholder, max, hint) => h("div", {},
+      h("label", { class: "field", for: id }, label),
+      h("input", { type: "text", id, class: "wide", value: value || "", placeholder, maxlength: String(max), autocomplete: "off" }),
+      hint ? h("p", { class: "small muted" }, hint) : null);
+
+    // The niches, in groups, each group a small label above its own grid of cards.
+    const groups = h("div", {});
+    let grid = null;
+    let lastGroup = "";
+    for (const niche of data.niches) {
+      if (niche.group !== lastGroup) {
+        lastGroup = niche.group;
+        grid = h("div", { class: "styles" });
+        groups.append(h("div", { class: "group" }, niche.group), grid);
+      }
+      grid.append(h("label", { class: "style-card" },
+        h("input", { type: "checkbox", name: "niche", value: niche.id, checked: me.niches.includes(niche.id) }),
+        h("strong", {}, niche.label), h("span", {}, niche.blurb)));
+    }
+    groups.addEventListener("change", (event) => {
+      const boxes = [...groups.querySelectorAll("input[name=niche]:checked")];
+      if (boxes.length > limits.niches) {
+        event.target.checked = false;
+        problem.textContent = `Pick at most ${limits.niches} niches.`;
+        problem.hidden = false;
+      } else {
+        problem.hidden = true;
+      }
+    });
+
+    const about = text("about", "In your own words (optional)", me.about, "e.g. GTA 6 and Fortnite, funny and chaotic", limits.about);
+    const topics = text("topics", "What do you cover? Games, shows, people", me.topics.join(", "), "e.g. GTA 6, Fortnite", limits.topics * 20,
+      `Up to ${limits.topics}, separated by commas. CLIPPER asks the news and search sources about these, not only about the video's title.`);
+    const region = text("region", "Your country", me.region, "e.g. United States", limits.region, "Used to read what's trending where you are. Empty means the United States.");
+    const brand = text("brand", "Your own hashtag (optional)", me.brand_tag, "e.g. mystreamname", limits.brand_tag, "Goes on every clip, and counts toward the number below.");
+    const voice = text("voice", "How you talk (optional)", me.voice, "e.g. dry, a bit sarcastic, never shouting", limits.voice, "Captions are written to sound like you.");
+    const avoid = text("avoid", "Words or tags to never use (optional)", me.avoid.join(", "), "e.g. cringe, giveaway", limits.avoid * 30);
+    const cta = text("cta", "What should your pinned comment point to? (optional)", me.call_to_action, "e.g. Full stream on my channel", limits.call_to_action);
+
+    const platforms = h("div", { class: "checks" }, Object.entries(data.platforms).map(([key, name]) =>
+      h("label", { class: "check" }, h("input", { type: "checkbox", name: "platform", value: key, checked: me.platforms.includes(key) }), h("span", {}, name))));
+    const counts = h("div", { class: "styles", role: "radiogroup", "aria-label": "Hashtags per clip" }, HASHTAG_CHOICES.map(([n, title, note]) =>
+      h("label", { class: "style-card" }, h("input", { type: "radio", name: "hashtags", value: n, checked: n === me.hashtags }), h("strong", {}, title), h("span", {}, note))));
+    const weekChoices = [...new Set([1, 2, 3, 4, 5, 7, 10, 14, 21, me.posts_per_week])].sort((a, b) => a - b);
+    const week = h("select", { id: "week", "aria-label": "Clips per week" },
+      weekChoices.map((n) => h("option", { value: n, selected: n === me.posts_per_week }, String(n))));
+
+    const planHost = h("div", {}, planCard(data.plan));
+    const save = h("button", { class: "btn primary", type: "submit" }, "Save and update my plan");
+
+    async function onSubmit(event) {
+      event.preventDefault();
+      problem.hidden = true;
+      const checked = (name) => [...view.querySelectorAll(`input[name=${name}]:checked`)].map((i) => i.value);
+      const body = {
+        niches: checked("niche"), about: view.querySelector("#about").value, topics: view.querySelector("#topics").value,
+        region: view.querySelector("#region").value, platforms: checked("platform"), hashtags: Number(checked("hashtags")[0]),
+        brand_tag: view.querySelector("#brand").value, voice: view.querySelector("#voice").value, avoid: view.querySelector("#avoid").value,
+        call_to_action: view.querySelector("#cta").value, posts_per_week: Number(week.value),
+      };
+      save.disabled = true;
+      try {
+        const answer = await api.post("/api/creator", body);
+        if (!isCurrent()) return;
+        fill(planHost, planCard(answer.plan));
+        await refreshChrome();
+        toast("Saved. Your plan is updated below.");
+        planHost.scrollIntoView({ behavior: "smooth", block: "start" });
+      } catch (e) {
+        problem.textContent = e.message;
+        problem.hidden = false;
+      } finally {
+        save.disabled = false;
+      }
+    }
+
+    const form = h("form", { class: "card", onsubmit: onSubmit, novalidate: true },
+      h("h2", {}, "About you"),
+      h("p", { class: "muted" }, "Everything here is optional, and stays on this computer. The more you fill in, the more specific your captions, hashtags, trends and plan get."),
+      h("h3", { class: "sub" }, `What do you make? Pick up to ${limits.niches}`),
+      groups,
+      h("div", { class: "field-row" }, about, topics),
+      h("div", { class: "field-row" }, region, brand),
+      h("div", { class: "field-row" }, voice, avoid),
+      h("div", { class: "field-row" }, cta,
+        h("div", {}, h("label", { class: "field", for: "week" }, "Clips you want to post a week"), week)),
+      h("h3", { class: "sub" }, "Where do you post?"), platforms,
+      h("h3", { class: "sub" }, "Hashtags on each clip"), counts,
+      problem,
+      h("div", { class: "actions mt" }, save));
+
+    const page = h("div", {},
+      h("div", { class: "hero" },
+        h("h1", {}, "My ", h("span", { class: "grad" }, "plan")),
+        h("p", {}, "Tell CLIPPER what you make, once. Captions, hashtags, trends and the moments it looks for then fit you, and you get a plan to follow.")),
+      form, planHost);
+    fill(view, page);
+    return undefined;
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // setup: your own keys, Google Drive, and the videos kept on this computer
 
   const MODELS = {
@@ -999,7 +1153,7 @@
       h("label", { class: "field", for: "claude-key" }, "Claude API key"), keyInput, fromComputerNote("CLIPPER_API_KEY"),
       h("h3", { class: "sub" }, "Which Claude to use"),
       h("div", { class: "styles" }, models),
-      h("p", { class: "small muted mt-s" }, "Rough cost of a 3-hour stream, worked out from Anthropic's published prices (December 2026) and a typical transcript: Opus $1.60 to $4.80, Sonnet $0.80 to $2.40, Haiku $0.04 to $0.12. It's an estimate, not a bill."),
+      h("p", { class: "small muted mt-s" }, "Rough cost of finding the moments in a 3-hour stream, worked out from Anthropic's published prices (December 2026) and a made-up transcript of that length: Opus $1.60 to $4.80, Sonnet $0.80 to $2.40, Haiku $0.04 to $0.12. Listening to the video is billed separately by its own service. An estimate, not a bill."),
       problem,
       h("div", { class: "actions mt" }, save,
         knownKey("CLIPPER_API_KEY").set && !knownKey("CLIPPER_API_KEY").from_computer
@@ -1243,6 +1397,7 @@
     [/^#\/sessions$/, sessionsView],
     [/^#\/session\/([0-9]{8}_[0-9]{6})$/, sessionView],
     [/^#\/setup$/, setupView],
+    [/^#\/plan$/, planView],
   ];
 
   async function route() {

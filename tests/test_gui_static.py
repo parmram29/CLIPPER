@@ -97,3 +97,41 @@ def test_the_launcher_starts_the_app_from_its_own_folder_and_repairs_a_moved_env
     assert "clipper.gui.server" in text and "bash setup.sh" in text
     for risky in ("sudo", "rm -rf", "curl", "wget", "| sh", "| bash", "eval "):
         assert risky not in text, risky
+
+
+# --- the "My plan" page ------------------------------------------------------------------------------------------------------------
+
+
+def test_every_address_the_page_calls_is_one_the_server_answers():
+    server_source = (ROOT / "clipper" / "gui" / "server.py").read_text(encoding="utf-8")
+    called = set(re.findall(r'"(/api/[a-z/_-]+)"', JS))
+    assert called, "the page calls no addresses at all?"
+    for address in sorted(called):
+        assert f'"{address}"' in server_source, f"the page calls {address} but the server has no route for it"
+
+
+def test_the_plan_page_is_in_the_menu_and_has_a_route_and_talks_to_the_profile_address():
+    assert 'href="#/plan"' in HTML and 'data-nav="plan"' in HTML
+    assert re.search(r"\[/\^#\\/plan\$/, planView\]", JS), "no route for #/plan"
+    plan_code = JS[JS.index("function planView("):]
+    assert '"/api/creator"' in plan_code
+
+
+def test_the_plan_page_shows_where_each_line_comes_from_and_the_links_it_cites():
+    card = JS[JS.index("function planCard("):JS.index("const HASHTAG_CHOICES")]
+    for field in ("basis_label", "item.url", "item.source", "plan.note", "source.says", "source.url"):  # the note carries the date it was checked
+        assert field in card, field
+    assert 'rel: "noopener noreferrer"' in card and 'target: "_blank"' in card  # outside links never get the page's window
+
+
+def test_a_hashtag_that_came_from_the_live_sources_is_marked_and_the_others_say_what_they_are_for():
+    chip = JS[JS.index("const TAG_ROLES"):JS.index("function socialBlock")]
+    for role in ("brand", "niche", "trend", "clip"):
+        assert re.search(rf"\b{role}:", chip), role
+    assert '"chip" + (role === "trend" ? " good" : "")' in chip
+    assert "chip good" in CSS or ".chip.good" in CSS
+
+
+def test_the_niche_picker_allows_no_more_than_the_limit_the_server_enforces():
+    plan_code = JS[JS.index("function planView("):]
+    assert "limits.niches" in plan_code, "the picker must read its limit from the server, which is the one that enforces it"
