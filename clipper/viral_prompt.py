@@ -98,6 +98,11 @@ OPEN ON THE HOT LINE. The first sentence of the clip must already be the drama: 
 the insult, the shocking line. Start where the argument starts, not three sentences earlier.
 hook_text must be that opening line.
 
+KEEP THE PROMISE. The title and the hook_text are a promise to the viewer, and the clip has to keep
+it. Write them from what is said in the clip itself, never from what the video is about in general,
+and never promise a reveal, a fight, a result or a line that the clip does not reach before it ends.
+A shorter title that the clip fully delivers beats a bigger one it does not.
+
 Hunt for these, roughly in order of pull:
 
 1. DRAMA and beef: confrontations, call-outs, fights, betrayals, someone getting exposed.
@@ -234,5 +239,6 @@ FINAL CHECK BEFORE YOU ANSWER
 6. No double quote (") inside any field value.
 7. Scores follow the rubric and are spread honestly, not all 8s and 9s.
 8. Every clip passes the stop-the-thumb test and opens on its hottest line.
+9. Every title and hook_text promises only what the clip itself delivers before it ends.
 
 Answer with the JSON array and nothing else.""".replace("__RUBRIC__", VIRALITY_RUBRIC)

@@ -188,6 +188,14 @@ def test_the_viral_prompt_asks_for_an_opening_that_is_already_the_hot_line():
     assert "Every clip passes the stop-the-thumb test and opens on its hottest line" in VIRAL_HIGHLIGHT_PROMPT
 
 
+def test_the_viral_prompt_makes_the_title_and_hook_a_promise_the_clip_must_keep():
+    text = " ".join(VIRAL_HIGHLIGHT_PROMPT.split())
+    assert "KEEP THE PROMISE." in text
+    assert "never from what the video is about in general" in text
+    assert "never promise a reveal, a fight, a result or a line that the clip does not reach before it ends" in text
+    assert "9. Every title and hook_text promises only what the clip itself delivers before it ends." in text
+
+
 def test_the_viral_prompt_no_longer_offers_plain_flirting_or_tears_as_things_to_hunt_for():
     assert "SPICY but appropriate: flirting" not in VIRAL_HIGHLIGHT_PROMPT
     assert "only\n   when something happens" in VIRAL_HIGHLIGHT_PROMPT  # spicy needs an event
@@ -197,3 +205,4 @@ def test_the_viral_prompt_no_longer_offers_plain_flirting_or_tears_as_things_to_
 
 def test_the_podcast_prompt_is_untouched_by_all_of_this():
     assert "STOP-THE-THUMB" not in DEFAULT_HIGHLIGHT_PROMPT
+    assert "KEEP THE PROMISE" not in DEFAULT_HIGHLIGHT_PROMPT

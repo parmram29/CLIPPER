@@ -73,11 +73,11 @@ class Script:
         out = []
         for idx, title in re.findall(r"^\[(\d+)\] \d+s \| [^|]* \| title: (.*?) \| hook:", prompt, re.M):
             if title.startswith("fight"):
-                out.append({"id": int(idx), "drama": 8, "opening": 2, "virality_score": 7, "category": "argument", "why": "clash"})
+                out.append({"id": int(idx), "drama": 8, "opening": 2, "promise": 2, "virality_score": 7, "category": "argument", "why": "clash"})
             elif title.startswith("plea"):
-                out.append({"id": int(idx), "drama": 0, "opening": 0, "virality_score": 3, "category": "other", "why": "channel plea"})
+                out.append({"id": int(idx), "drama": 0, "opening": 0, "promise": 0, "virality_score": 3, "category": "other", "why": "channel plea"})
             else:
-                out.append({"id": int(idx), "drama": 2, "opening": 0, "virality_score": 7, "category": "other", "why": "small talk"})
+                out.append({"id": int(idx), "drama": 2, "opening": 0, "promise": 1, "virality_score": 7, "category": "other", "why": "small talk"})
         return json.dumps(out)
 
 
@@ -284,6 +284,88 @@ def test_the_opening_strength_is_kept_with_each_pick(fake_llm):
     assert all(h["drama_why"] == "clash" for h in picks if is_fight(h))
 
 
+# --- does the clip keep what its title and hook promise? -----------------------------------------------------------------------------------
+
+
+def test_the_promise_the_judge_found_is_kept_with_each_pick(fake_llm):
+    (picks, _), logs = _find(fake_llm, Script(first=["calm"] * 3 + ["fight"] * 8))
+    assert all(h["promise_score"] == 2 for h in picks if is_fight(h))
+    assert any("drama, opening and promise judged" in line for line in logs)
+
+
+def test_a_judge_that_leaves_the_promise_out_still_judges_the_drama_and_the_check_still_passes(fake_llm):
+    class NoPromise(Script):  # a weaker model may ignore a field it was asked for
+        def _judge(self, prompt):
+            return json.dumps([{k: v for k, v in item.items() if k != "promise"} for item in json.loads(super()._judge(prompt))])
+
+    (picks, _), _ = _find(fake_llm, NoPromise(first=["calm"] * 3 + ["fight"] * 8))
+    assert all(drama.is_judged(h) for h in picks) and not any("promise_score" in h for h in picks)
+    assert drama.check(picks).passed and drama.check(picks).over_promising == []
+
+
+def _two_candidates():
+    return [
+        {**highlight("00:01:40,000", "00:02:45,000", title="kept one", score=6, hook="h0"), "category": "drama"},  # 100 s to 165 s
+        {**highlight("00:15:00,000", "00:16:05,000", title="broken one", score=6, hook="h1"), "category": "drama"},  # 900 s to 965 s
+    ]
+
+
+def test_the_judge_is_told_how_to_rate_the_promise_and_sees_how_each_clip_ends(fake_llm):
+    fake_llm.reply = json.dumps(
+        [
+            {"id": 0, "drama": 8, "opening": 2, "promise": 2, "virality_score": 8, "category": "argument", "why": "clash"},
+            {"id": 1, "drama": 7, "opening": 2, "promise": 0, "virality_score": 7, "category": "scandal", "why": "claims a reveal"},
+        ]
+    )
+    ai = {"api_key": "k", "base_url": fake_llm.base_url, "model": "qwen-flash"}
+    rescored, _ = windowing.rerank_candidates(_two_candidates(), windowing.parse_lines(make_transcript(60)), ai, with_drama=True)
+
+    prompt = fake_llm.requests[0]["body"]["messages"][0]["content"]
+    for expected in ("PROMISE (0-2)", "0 broken", "1 partly", "2 kept", '"promise":2', "promise is 0-2", "ignore how dramatic the clip is"):
+        assert expected in prompt, expected
+    first, second = [line for line in prompt.splitlines() if line.startswith("[")]
+    # the last ten seconds of each clip are shown on their own, and are the END of the clip, not its start
+    assert first.endswith("| closing: words at 155 words at 160 words at 165")
+    assert second.endswith("| closing: words at 955 words at 960 words at 965")
+    assert "words at 100" in first.split("| excerpt:")[0]  # the opening is still the start
+
+    assert [h["promise_score"] for h in rescored] == [2, 0]
+    assert [drama.over_promises(h) for h in rescored] == [False, True]
+
+
+def test_when_the_last_ten_seconds_are_too_long_for_the_judge_the_part_it_sees_is_the_end_of_the_clip(fake_llm):
+    # about 50 characters every 2 seconds, so ten seconds is well over the 240 characters the judge gets for the closing
+    transcript = "\n".join(
+        f"[{clock_text(t)},000 - {clock_text(t + 1)},000] and then at {t:04d} he said something long enough" for t in range(0, 600, 2)
+    )
+    fake_llm.reply = json.dumps([{"id": 0, "drama": 8, "opening": 2, "promise": 1, "virality_score": 8, "category": "argument", "why": "x"}])
+    ai = {"api_key": "k", "base_url": fake_llm.base_url, "model": "qwen-flash"}
+    candidate = {**highlight("00:01:40,000", "00:02:45,000", title="long closing", score=6, hook="h"), "category": "drama"}
+    windowing.rerank_candidates([candidate], windowing.parse_lines(transcript), ai, with_drama=True)
+
+    prompt = fake_llm.requests[0]["body"]["messages"][0]["content"]
+    (entry,) = [line for line in prompt.splitlines() if line.startswith("[")]
+    opening, closing = entry.split("| opening: ")[1].split("| excerpt:")[0], entry.split("| closing: ")[1]
+    assert len(closing) <= 240 and closing.startswith("...")
+    assert closing.endswith("at 0164 he said something long enough")  # the last line of the clip is what the judge reads
+    assert "at 0100" in opening and "at 0100" not in closing  # and the opening is still its start
+
+
+def test_the_promise_is_read_leniently_and_clamped_like_the_other_scores():
+    items = [{"id": i, "drama": 5, "promise": value} for i, value in enumerate(["2", 9, -1, "kept", None, 1.4])]
+    parsed = windowing._parse_judgements(items, 6)
+    assert [parsed[i].get("promise") for i in range(6)] == [2, 2, 0, None, None, 1]
+
+
+def test_a_long_closing_keeps_its_end_where_the_payoff_is():
+    lines = windowing.parse_lines(make_transcript(5))
+    head = windowing.excerpt_for(lines, 0, 120, 60)
+    tail = windowing.excerpt_for(lines, 0, 120, 60, keep_end=True)
+    assert head.startswith("words at 0") and head.endswith("...") and len(head) <= 60
+    assert tail.startswith("...") and tail.endswith("words at 120") and len(tail) <= 60
+    assert windowing.excerpt_for(lines, 0, 8, 60, keep_end=True) == windowing.excerpt_for(lines, 0, 8, 60)  # short text: no cut either way
+
+
 # --- what the judge is told ----------------------------------------------------------------------------------------------------------------------
 
 
@@ -292,15 +374,15 @@ def test_the_judge_is_told_what_counts_and_shown_each_clips_opening_and_text(fak
     _find(fake_llm, script)
     prompt = script.judge_prompts[0]
 
-    for expected in ("DRAMA (0-10)", "OPENING (0-3)", "CATEGORY:", "Most candidates should score between 2 and 6", "STOP for this"):
+    for expected in ("DRAMA (0-10)", "OPENING (0-3)", "PROMISE (0-2)", "CATEGORY:", "Most candidates should score between 2 and 6", "STOP for this"):
         assert expected in prompt, expected
     from clipper.viral_prompt import CATEGORIES
 
     assert all(category in prompt for category in CATEGORIES)
-    entries = re.findall(r"^\[\d+\] \d+s \| [^|]* \| title: .*? \| hook: .*? \| opening: (.*?) \| excerpt: (.*)$", prompt, re.M)
+    entries = re.findall(r"^\[\d+\] \d+s \| [^|]* \| title: .*? \| hook: .*? \| opening: (.*?) \| excerpt: (.*) \| closing: (.*)$", prompt, re.M)
     assert len(entries) == 10  # five candidates in each of two windows
-    for opening, excerpt in entries:
-        assert opening and excerpt and len(opening) <= 240 and excerpt.startswith(opening[:20])
+    for opening, excerpt, closing in entries:
+        assert opening and excerpt and closing and len(opening) <= 240 and len(closing) <= 240 and excerpt.startswith(opening[:20])
     assert prompt.rstrip().endswith("No prose and no markdown.")
 
 

@@ -160,6 +160,7 @@ def read_session(out_dir: str | Path, session_id: str) -> dict[str, Any] | None:
                 "drama": drama.drama_score(h),
                 "drama_why": str(h.get("drama_why") or ""),
                 "opening": drama.opening_score(h),
+                "promise": drama.promise_score(h),
                 "rendered": rendered,
                 "video": f"/media/{session_id}/{index}" if rendered else None,
                 "social": _social_view(copy),

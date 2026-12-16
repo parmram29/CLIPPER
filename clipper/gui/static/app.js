@@ -911,6 +911,8 @@
     const chips = h("div", { class: "chips" },
       pick.category ? h("span", { class: "chip" }, pick.category) : null,
       pick.drama !== null ? h("span", { class: "chip " + (pick.drama >= 6 ? "good" : "plain"), title: pick.drama_why || "" }, `drama ${pick.drama}/10`) : null,
+      pick.promise === 0 ? h("span", { class: "chip warn", title: "Its title or hook says more than the clip shows. Post it under a different title, or pick another moment." }, "may over-promise") : null,
+      pick.promise === 2 ? h("span", { class: "chip good", title: "The clip shows what its title and hook say, and ends on the payoff." }, "keeps its promise") : null,
       pick.virality !== null ? h("span", { class: "chip plain" }, `score ${pick.virality}/10`) : null,
       h("span", { class: "chip plain" }, `${pick.start} – ${pick.end}${pick.seconds ? ` · ${Math.round(pick.seconds)} s` : ""}`));
     const checkbox = h("input", { type: "checkbox", checked: selection.has(pick.number), onchange: (e) => onSelect(pick.number, e.target.checked) });
@@ -1024,7 +1026,13 @@
       h("p", { class: "muted" }, plan.note),
       h("ul", { class: "plan-list" }, plan.sources.map((source) => h("li", {},
         h("a", { href: source.url, target: "_blank", rel: "noopener noreferrer" }, `${source.name} ↗`),
-        h("span", { class: "says small muted" }, source.says)))));
+        h("span", { class: "says small muted" }, source.says)))),
+      plan.reports && plan.reports.length ? h("div", {},
+        h("h3", { class: "sub" }, "Reports and interviews, and how far to trust them"),
+        h("ul", { class: "plan-list" }, plan.reports.map((report) => h("li", {},
+          h("a", { href: report.url, target: "_blank", rel: "noopener noreferrer" }, `${report.name} ↗`),
+          h("span", { class: "says small muted" }, `${report.kind}. ${report.says}`),
+          h("span", { class: "says small muted" }, `How far to trust it: ${report.quality}`))))) : null);
   }
 
   const HASHTAG_CHOICES = [

@@ -69,12 +69,15 @@ def highlights() -> list[dict]:
         ("Calm chat about plans", "00:40:00,000", "00:41:05,000", 65, 6, 2, "other", "We should travel more."),
         ("Caught in a lie", "00:52:10,000", "00:53:20,000", 70, 7, 6, "scandal", "You told me you were at work."),
     ]
+    # whether each title is kept by its clip: 2 kept, 1 partly, 0 not at all (the app shows the two ends)
+    promises = {"He said 'I never loved you'": 2, "The walk-out": 1, "Calm chat about plans": 1, "Caught in a lie": 0}
     out = []
     for title, start, end, seconds, virality, drama_score, category, hook in rows:
         out.append(
             {
                 "title": title, "start_time": start, "end_time": end, "duration_seconds": seconds,
-                "virality_score": virality, "drama_score": drama_score, "opening_score": 2, "drama_why": "a clash",
+                "virality_score": virality, "drama_score": drama_score, "opening_score": 2, "promise_score": promises[title],
+                "drama_why": "a clash",
                 "category": category, "hook_text": hook, "description": f"About: {title}",
                 "transcript_text": hook * 10,
             }

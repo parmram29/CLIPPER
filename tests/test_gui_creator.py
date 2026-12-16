@@ -35,13 +35,15 @@ def test_before_anything_is_saved_the_page_gets_an_empty_unsaved_profile_and_eve
     assert [n["id"] for n in data["niches"]] == [n.id for n in niches.PACKS]
     assert set(data["platforms"]) == {"tiktok", "reels", "shorts"}
     assert data["limits"]["niches"] == niches.MAX_NICHES and data["limits"]["hashtags"] == [3, 5]
-    assert [s["id"] for s in data["plan"]["sections"]] == ["setup", "clip", "post", "week", "careful"]
+    assert [s["id"] for s in data["plan"]["sections"]] == ["setup", "clip", "post", "playbook", "week", "careful"]
     assert not saved_file().exists(), "reading must not create the file"
 
 
 def test_the_plan_has_its_own_address_and_checked_date_and_sources(app):
     status, data = app.get("/api/plan")
     assert status == 200 and data["checked_on"] and len(data["sources"]) == 3 and "could not open" in data["note"]
+    # the reports and interviews the section about MrBeast cites come with the plan, each with how far to trust it
+    assert data["reports"] and all(r["url"].startswith("https://") and r["quality"] and r["checked"] for r in data["reports"])
 
 
 # -- saving ----------------------------------------------------------------------------------------------------

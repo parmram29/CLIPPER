@@ -13,6 +13,11 @@ How each line is labelled, because they are not equally sure:
 * ``default``: a number or a choice CLIPPER made, so it has something to start from. No platform publishes an ideal number of
   hashtags or of posts a week, and this plan never pretends one does.
 * ``method``: a way to find out what works for the person's own account. This is the part that matters most.
+* ``team``: something a creator's own team said in an interview that a platform published. Each carries the page.
+* ``reported``: something news sites or a leaked document are reported to say about how a creator works. Each carries the
+  page it came from. CLIPPER has not verified any of it, and it was written about long videos, so using it for short clips
+  is CLIPPER's own step. The pages were read through a web search's summary on
+  ``REPORTS_CHECKED_ON`` and could not be opened, so, as with ``platform``, no wording is quoted.
 
 Nothing here claims to know how any platform decides what to show people. Nobody outside the platforms does.
 """
@@ -25,12 +30,17 @@ from . import creator as creator_mod
 from . import niches
 
 CHECKED_ON = "12 December 2026"
+REPORTS_CHECKED_ON = "16 December 2026"
 BASES = {
     "platform": "Platform guidance",
     "practice": "Common practice",
     "default": "CLIPPER's starting point",
     "method": "A way to find out",
+    "team": "Said by his team",
+    "reported": "Reported, not verified",
 }
+# The bases whose lines cite a page. A line cites a page if and only if its basis is one of these.
+SOURCED = frozenset({"platform", "team", "reported"})
 SOURCES = {
     "tiktok": {
         "name": "TikTok Newsroom: 5 tips for TikTok creators",
@@ -53,17 +63,64 @@ SOURCES = {
 }
 PLATFORM_SOURCE = {"tiktok": "tiktok", "reels": "instagram", "shorts": "youtube"}
 
+# What is reported about one creator's way of working, and where. "quality" says how far to trust the page, and
+# CLIPPER read each one only through a web search's summary (see the module docstring), so it quotes none of them.
+REPORTS = {
+    "guide": {
+        "name": "Simon Willison: How to succeed in MrBeast production",
+        "url": "https://simonwillison.net/2024/Sep/15/how-to-succeed-in-mrbeast-production/",
+        "kind": "A write-up of a leaked internal document",
+        "says": "In 2024 an internal MrBeast production guide leaked, and several outlets covered it (Tubefilter, Dexerto, Fortune, "
+        "Sherwood News and others). Search summaries of that coverage agree on these points: a video starts from its title and "
+        "thumbnail, the video has to deliver what they promise, the first minute is where viewers decide, and the team watches "
+        "click-through rate, average view duration and average percentage viewed.",
+        "quality": "A leaked document, not an official publication, and CLIPPER read only summaries of the press coverage. The "
+        "summaries agree with each other, which is not the same as the document having been checked. It is about long videos.",
+    },
+    "podcast": {
+        "name": "Sportskeeda: MrBeast on the Colin and Samir podcast",
+        "url": "https://www.sportskeeda.com/us/reality-tv/you-almost-beg-mrbeast-difference-editing-styles-youtube-videos-beast-games",
+        "kind": "A news report of a podcast",
+        "says": "He is reported to have said that in the first seconds of a YouTube video he has to reassure viewers that the title "
+        "and thumbnail are real.",
+        "quality": "A news site's account of what he said, not the transcript. Open the episode to hear his own words.",
+    },
+    "interview": {
+        "name": "YouTube Blog: Chucky (MrBeast) on Dynamic Thumbnails, Video A/B, and the YouTube Algorithm",
+        "url": "https://blog.youtube/creator-and-artist-stories/chucky-mrbeast-dynamic-thumbnails-video-ab-youtube-algorithm/",
+        "kind": "An interview YouTube published",
+        "says": "A member of his team, named Chucky on the page, and a YouTube product manager who works on recommendations talk "
+        "about testing thumbnails and titles against each other, the testing tools YouTube has added for it, and how the system "
+        "learns from viewers.",
+        "quality": "Published by YouTube itself, so it is a firm source for what was said in it. It is about thumbnails and "
+        "titles on long videos, not clips.",
+    },
+    "recs": {
+        "name": "YouTube Help: How YouTube recommendations work",
+        "url": "https://support.google.com/youtube/answer/16089387",
+        "kind": "A YouTube help page",
+        "says": "YouTube says its recommendations are not a fixed recipe: they learn from many signals about what viewers watch and "
+        "how they respond, including survey answers about satisfaction, and the weights are not published.",
+        "quality": "The platform's own words, and the firmest source on this page. Pages change, so open it to read the wording.",
+    },
+}
+
+
+def source_for(key: str) -> dict[str, str]:
+    """A source by key: one of the platforms' hashtag pages, or a report or interview about a creator."""
+    return SOURCES[key] if key in SOURCES else REPORTS[key]
+
 
 @dataclass(frozen=True)
 class Item:
     text: str
     basis: str  # a key of BASES
-    source: str = ""  # a key of SOURCES, for "platform" lines
+    source: str = ""  # a key of SOURCES or REPORTS, for the bases in SOURCED and for no others
 
     def as_dict(self) -> dict[str, str]:
         out = {"text": self.text, "basis": self.basis, "basis_label": BASES[self.basis]}
         if self.source:
-            out.update(source=SOURCES[self.source]["name"], url=SOURCES[self.source]["url"])
+            out.update(source=source_for(self.source)["name"], url=source_for(self.source)["url"])
         return out
 
 
@@ -81,12 +138,14 @@ class Plan:
     sections: tuple[Section, ...]
     sources: tuple[dict[str, str], ...]
     note: str  # how sure the plan is, and what it does not know
+    reports: tuple[dict[str, str], ...] = ()  # the reports and interviews the lines about one creator cite, with how far to trust each
 
     def as_dict(self) -> dict[str, object]:
         return {
             "headline": self.headline,
             "sections": [{"id": s.id, "title": s.title, "intro": s.intro, "items": [i.as_dict() for i in s.items]} for s in self.sections],
             "sources": list(self.sources),
+            "reports": list(self.reports),
             "note": self.note,
             "checked_on": CHECKED_ON,
         }
@@ -96,11 +155,15 @@ class Plan:
         for section in self.sections:
             lines += [section.title.upper(), section.intro] if section.intro else [section.title.upper()]
             for item in section.items:
-                where = f" ({SOURCES[item.source]['name']}: {SOURCES[item.source]['url']})" if item.source else ""
+                where = f" ({source_for(item.source)['name']}: {source_for(item.source)['url']})" if item.source else ""
                 lines.append(f"  - {item.text}  [{BASES[item.basis]}]{where}")
             lines.append("")
         lines += ["HOW SURE IS THIS", self.note, ""]
         lines += [f"  - {s['name']}: {s['url']}" for s in self.sources]
+        if self.reports:
+            lines += ["", "REPORTS AND INTERVIEWS, AND HOW FAR TO TRUST THEM"]
+            for r in self.reports:
+                lines += [f"  - {r['name']} ({r['kind']}): {r['url']}", f"    {r['says']}", f"    How far to trust it: {r['quality']}"]
         return "\n".join(lines).rstrip() + "\n"
 
 
@@ -180,6 +243,74 @@ def _each_post(c: creator_mod.Creator) -> Section:
     return Section("post", "Writing each post", "", tuple(items))
 
 
+def _playbook(c: creator_mod.Creator) -> Section:
+    """What MrBeast is reported to do, and what CLIPPER does about each point.
+
+    Every line cites the page it came from and says how sure it is. Nothing is quoted: the pages could not be opened (see the
+    module docstring), so the lines say what the reports say, in CLIPPER's own words.
+    """
+    items = [
+        Item(
+            "Start from the promise. Reports of a leaked production guide say each of his videos starts as a title and a thumbnail, and "
+            "the video then has to deliver what they promise. A clip is cut from footage that already exists, so CLIPPER works the "
+            "other way round: it writes the title and the hook, then has a judge read them against the clip. A clip whose title says "
+            "more than it shows is marked \"may over-promise\" and ranks below a clip that is equal on drama and opening.",
+            "reported",
+            "guide",
+        ),
+        Item(
+            "The opening decides who stays. The same reports say the first minute is where viewers decide whether to keep watching. "
+            "For a clip that is the first seconds, so in the default style CLIPPER asks for the hook line to be the clip's first "
+            "sentence, and its judge scores each clip's first ten seconds.",
+            "reported",
+            "guide",
+        ),
+        Item(
+            "Show early that it is real. On a Colin and Samir podcast he is reported to have said he has to reassure viewers in the first "
+            "seconds that the title and thumbnail are real. CLIPPER puts the hook line on screen from the first frame, unless you turn "
+            "the hook off.",
+            "reported",
+            "podcast",
+        ),
+        Item(
+            "Judge by numbers, not by feel. The guide is reported to name three: how many of the people who see a video click it, how "
+            "long they watch on average, and what share of the video they watch.",
+            "reported",
+            "guide",
+        ),
+        Item(
+            "For a Short, look in YouTube Studio's analytics for the nearest numbers: how many viewers stayed instead of swiping away, "
+            "the average view duration and the average percentage viewed. Names and places change, so look for the closest. If there is "
+            "a retention graph, find the second where it drops and fix that in the next clip. Compare with your own last ten clips, "
+            "not with his.",
+            "method",
+        ),
+        Item(
+            "Test versions against each other. In an interview YouTube published, a member of his team talks about testing thumbnails "
+            "and titles against each other with YouTube's tools. CLIPPER writes three captions for each clip so you can run the same "
+            "kind of test; the week below says how.",
+            "team",
+            "interview",
+        ),
+    ]
+    if "shorts" in c.platforms:
+        items.append(
+            Item(
+                "Nobody outside YouTube has a formula to hand you. YouTube says its recommendations are not a fixed recipe: they learn "
+                "from many signals about what viewers watch and how they respond, and the weights are not published. Every line on this "
+                "page, these included, is a starting guess until your own numbers back it.",
+                "platform",
+                "recs",
+            )
+        )
+    intro = (
+        "There is no published MrBeast formula. These are the ideas that keep coming up in press reports of a production guide of "
+        "his that leaked in 2024, in news reports of what he has said, and in an interview a member of his team gave YouTube. They "
+        "are about long videos; using them for short clips is CLIPPER's own step, and nobody has shown that it works for every account."
+    )
+    return Section("playbook", "What MrBeast is reported to do", intro, tuple(items))
+
+
 def _week(c: creator_mod.Creator) -> Section:
     n = c.posts_per_week
     platforms = len(c.platforms)
@@ -221,15 +352,18 @@ def build(creator: creator_mod.Creator | None = None) -> Plan:
         f"\"{BASES['practice']}\" is advice people who make this kind of content repeat; nobody has proved it. "
         f"\"{BASES['default']}\" is a number or choice CLIPPER made so it has somewhere to start: no platform publishes an ideal number of "
         "hashtags or posts. Nobody outside the platforms knows how their feeds decide what to show, and this plan does not claim to. "
-        "The way to find out what works for you is the weekly check."
+        "The way to find out what works for you is the weekly check. "
+        f"Lines marked \"{BASES['reported']}\" or \"{BASES['team']}\" are about one creator, MrBeast, and come from news reports, a "
+        f"leaked document and an interview, read through a web search's summary on {REPORTS_CHECKED_ON}, as was the YouTube help page "
+        "on recommendations. CLIPPER could not open those pages either, so it has not checked any of it against them and quotes "
+        "nothing from them. They say what he does for long videos, not for clips: using them on clips is CLIPPER's own step, and it "
+        "is untested on your account."
     )
     headline = "Your plan"
     packs = c.packs()
     if packs:
         headline += ": " + " / ".join(p.label for p in packs)
-    return Plan(
-        headline=headline,
-        sections=(_setup(c), _what_to_clip(c), _each_post(c), _week(c), _careful(c)),
-        sources=sources,
-        note=note,
-    )
+    sections = (_setup(c), _what_to_clip(c), _each_post(c), _playbook(c), _week(c), _careful(c))
+    cited = dict.fromkeys(i.source for s in sections for i in s.items if i.source in REPORTS)
+    reports = tuple({**REPORTS[key], "checked": REPORTS_CHECKED_ON} for key in cited)
+    return Plan(headline=headline, sections=sections, sources=sources, note=note, reports=reports)

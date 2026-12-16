@@ -49,6 +49,7 @@ def test_one_session_has_everything_the_page_shows(real):
     assert first["video"] == f"/media/{sid}/0" and data["picks"][2]["video"] is None
     assert (first["start"], first["end"], first["seconds"], first["drama"], first["virality"]) == ("00:10:02", "00:11:10", 68, 8, 9)
     assert data["drama"] == {"judged": 4, "scenes": 3, "total": 4}
+    assert [p["promise"] for p in data["picks"]] == [2, 1, 1, 0]  # whether each clip keeps what its title and hook promise
     assert data["exported"] == 2  # the two clips copied to the Desktop folder
     assert data["video"] == {"title": "A very dramatic dinner", "channel": "Some Show"}
 

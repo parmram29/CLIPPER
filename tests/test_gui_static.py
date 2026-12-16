@@ -223,7 +223,24 @@ def test_the_plan_page_shows_where_each_line_comes_from_and_the_links_it_cites()
     card = JS[JS.index("function planCard("):JS.index("const HASHTAG_CHOICES")]
     for field in ("basis_label", "item.url", "item.source", "plan.note", "source.says", "source.url"):  # the note carries the date it was checked
         assert field in card, field
+    # the reports and interviews the lines about one creator cite, each with how far to trust it
+    for field in ("plan.reports", "report.url", "report.name", "report.kind", "report.says", "report.quality"):
+        assert field in card, field
     assert 'rel: "noopener noreferrer"' in card and 'target: "_blank"' in card  # outside links never get the page's window
+
+
+def test_a_page_that_has_no_reports_still_draws_the_plan():
+    # an older server sends no "reports" at all; the page must not fail on it
+    card = JS[JS.index("function planCard("):JS.index("const HASHTAG_CHOICES")]
+    assert "plan.reports && plan.reports.length ?" in card
+
+
+def test_the_plan_names_the_label_the_clip_card_really_shows():
+    from clipper import plan
+
+    section = next(s for s in plan.build(None).sections if s.id == "playbook")
+    assert any('"may over-promise"' in item.text for item in section.items)
+    assert '"may over-promise"' in JS
 
 
 def test_a_hashtag_that_came_from_the_live_sources_is_marked_and_the_others_say_what_they_are_for():
@@ -237,3 +254,12 @@ def test_a_hashtag_that_came_from_the_live_sources_is_marked_and_the_others_say_
 def test_the_niche_picker_allows_no_more_than_the_limit_the_server_enforces():
     plan_code = JS[JS.index("function planView("):]
     assert "limits.niches" in plan_code, "the picker must read its limit from the server, which is the one that enforces it"
+
+
+def test_a_clip_card_says_when_a_title_over_promises_and_when_a_clip_keeps_its_promise():
+    card = JS[JS.index("function pickCard("):JS.index("async function sessionView(")]
+    # the judge's promise score is 0-2: only the two ends get a chip, and a session judged before the score existed (null) gets neither
+    assert 'pick.promise === 0 ? h("span", { class: "chip warn"' in card and '"may over-promise"' in card
+    assert 'pick.promise === 2 ? h("span", { class: "chip good"' in card and '"keeps its promise"' in card
+    assert "pick.promise !== null" not in card  # null must never be read as a score
+    assert ".chip.warn" in CSS and ".chip.good" in CSS

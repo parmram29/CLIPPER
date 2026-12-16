@@ -13,13 +13,15 @@ from clipper import cli, drama
 from conftest import highlight
 
 
-def pick(title, *, drama_score=None, opening=None, virality=7, category="drama", why=""):
+def pick(title, *, drama_score=None, opening=None, virality=7, category="drama", why="", promise=None):
     h = highlight("00:10:00,000", "00:11:10,000", title=title, score=virality)
     h["category"] = category
     if drama_score is not None:
         h["drama_score"] = drama_score
     if opening is not None:
         h["opening_score"] = opening
+    if promise is not None:
+        h["promise_score"] = promise
     if why:
         h["drama_why"] = why
     return h
@@ -80,12 +82,76 @@ def test_junk_scores_never_crash_the_rules():
     h = {"title": "x", "drama_score": "n/a", "opening_score": None, "virality_score": "high", "category": None}
     assert drama.drama_score(h) is None and drama.opening_score(h) is None
     assert drama.is_drama(h) is False and drama.is_judged(h) is False
-    assert drama.rank_key(h) == (0, 0, 0, 0)
+    assert drama.rank_key(h) == (0, 0, 0, 0, 0)
 
 
 @pytest.mark.parametrize("opening,flat", [(0, True), (1, True), (2, False), (3, False), (None, False)])
 def test_a_flat_opening_is_one_where_the_first_ten_seconds_are_set_up(opening, flat):
     assert drama.has_flat_opening(pick("x", drama_score=7, opening=opening)) is flat
+
+
+# --- does the clip keep what its title and hook promise? ---------------------------------------------------------------------------
+# Press reports on a leaked MrBeast production guide say its rule is that the title and thumbnail promise something and the
+# video must deliver it (README: "What the biggest creators say"). A clip is cut from footage that already exists, so the
+# judge reads each pick's title and hook against the clip's own text instead.
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [(0, 0), (1, 1), (2, 2), (5, 2), (-3, 0), ("2", 2), (1.6, 2), (None, None), ("n/a", None), (float("nan"), None)],
+)
+def test_the_promise_score_is_a_number_from_0_to_2_and_junk_is_not_a_score(value, expected):
+    assert drama.promise_score({"promise_score": value}) == expected
+    assert drama.promise_score({}) is None
+
+
+def test_only_a_judged_zero_counts_as_over_promising():
+    assert drama.over_promises(pick("x", drama_score=7, promise=0)) is True
+    for promise in (1, 2, None):  # partly, kept, and never judged: nothing is claimed about these
+        assert drama.over_promises(pick("x", drama_score=7, promise=promise)) is False
+
+
+def test_a_kept_promise_wins_a_tie_on_drama_and_opening_but_never_beats_more_drama():
+    kept = pick("kept", drama_score=7, opening=2, virality=5, promise=2)
+    broken = pick("broken", drama_score=7, opening=2, virality=9, promise=0)  # the higher generic score does not rescue it
+    hotter = pick("hotter", drama_score=8, opening=2, virality=5, promise=0)
+    assert sorted([broken, kept, hotter], key=drama.rank_key, reverse=True) == [hotter, kept, broken]
+
+
+def test_a_pick_judged_before_the_promise_score_existed_is_neither_rewarded_nor_penalised():
+    old = pick("old", drama_score=7, opening=2, virality=5)  # no promise_score in an old session file
+    kept = pick("kept", drama_score=7, opening=2, virality=5, promise=2)
+    broken = pick("broken", drama_score=7, opening=2, virality=5, promise=0)
+    assert drama.rank_key(broken) < drama.rank_key(old) < drama.rank_key(kept)
+    assert drama.rank_key(old)[3] == drama.PROMISE_NEUTRAL
+
+
+def test_the_promise_never_changes_which_picks_count_as_drama_scenes():
+    picks = [pick(f"d{i}", drama_score=8, opening=2, promise=0) for i in range(6)] + [pick(f"c{i}", drama_score=2) for i in range(2)]
+    assert drama.check(picks).passed and drama.check(picks).drama_count == 6
+
+
+def test_the_report_lists_the_picks_whose_title_promises_more_than_the_clip_shows():
+    picks = [pick(f"d{i}", drama_score=8, opening=2, promise=2) for i in range(5)] + [
+        pick("Bait title", drama_score=8, opening=2, promise=0),
+        pick("Half kept", drama_score=7, opening=2, promise=1),
+        pick("Never judged on it", drama_score=3, opening=0),
+    ]
+    report = drama.check(picks)
+    assert report.over_promising == [6]  # only a 0 is flagged, and only the pick that was judged
+    text = drama.format_report(report)
+    assert "Over-promises" in text and "pick(s) 6." in text
+    rows = text.splitlines()
+    assert "promise 0" in next(line for line in rows if "Bait title" in line)
+    assert "promise 1" in next(line for line in rows if "Half kept" in line)
+    assert "promise -" in next(line for line in rows if "Never judged on it" in line)
+
+
+def test_a_report_with_no_broken_promise_says_nothing_about_promises_being_broken():
+    picks = [pick(f"d{i}", drama_score=8, opening=2, promise=2) for i in range(8)]
+    report = drama.check(picks)
+    assert report.over_promising == []
+    assert "Over-promises" not in drama.format_report(report)
 
 
 # --- ranking --------------------------------------------------------------------------------------------------------------

@@ -8,7 +8,7 @@ import pytest
 
 from clipper import creator, plan
 
-SECTION_IDS = ["setup", "clip", "post", "week", "careful"]
+SECTION_IDS = ["setup", "clip", "post", "playbook", "week", "careful"]
 
 
 def build(**fields):
@@ -67,22 +67,26 @@ def test_every_line_says_how_sure_it_is():
         assert item.as_dict()["basis_label"] == plan.BASES[item.basis]
 
 
-def test_only_a_platform_line_cites_a_platform_page_and_each_one_does():
+def test_a_line_cites_a_page_if_and_only_if_its_basis_is_one_that_cites_a_page():
     p = build(platforms=["tiktok", "reels", "shorts"])
     platform_lines = [i for i in every_item(p) if i.basis == "platform"]
-    assert [i.source for i in platform_lines] == ["tiktok", "instagram", "youtube"]
+    # the hashtag rules of the three platforms, then YouTube's page on how it recommends (a Shorts line, read on a later date)
+    assert [i.source for i in platform_lines] == ["tiktok", "instagram", "youtube", "recs"]
+    assert set(plan.SOURCED) == {"platform", "team", "reported"}
     for item in every_item(p):
-        assert bool(item.source) == (item.basis == "platform"), item.text
+        assert bool(item.source) == (item.basis in plan.SOURCED), item.text
         if item.source:
             data = item.as_dict()
-            assert data["url"] == plan.SOURCES[item.source]["url"] and data["source"] == plan.SOURCES[item.source]["name"]
+            source = plan.source_for(item.source)
+            assert data["url"] == source["url"] and data["source"] == source["name"]
 
 
 def test_platform_lines_exist_only_for_the_places_the_person_posts_to():
     only_tiktok = [i.source for i in every_item(build(platforms=["tiktok"])) if i.basis == "platform"]
     assert only_tiktok == ["tiktok"]
     reels_and_shorts = [i.source for i in every_item(build(platforms=["reels", "shorts"])) if i.basis == "platform"]
-    assert reels_and_shorts == ["instagram", "youtube"]
+    assert reels_and_shorts == ["instagram", "youtube", "recs"]
+    assert "recs" not in [i.source for i in every_item(build(platforms=["tiktok", "reels"]))]  # a YouTube page only for a YouTube poster
 
 
 def test_the_sources_are_real_pages_on_the_platforms_own_domains_chosen_ones_first():
@@ -189,3 +193,130 @@ def test_as_text_is_readable_in_a_terminal_and_keeps_the_links():
 def test_the_week_follows_the_number_of_posts(posts):
     text = " ".join(i.text for i in every_item(build(posts_per_week=posts)))
     assert f"about {posts} clips a week" in text and f"keep the best {posts}" in text
+
+
+# --- what MrBeast is reported to do, and how sure that is ---------------------------------------------------------------------------------
+# The user asked for his marketing approach and its sources. There is no published formula, so this section says what is reported,
+# by whom, how firm each source is, and what CLIPPER does about it; and every "CLIPPER does X" is tied to the code that does X.
+
+
+def playbook(**fields):
+    return next(s for s in build(**fields).sections if s.id == "playbook")
+
+
+def test_the_section_about_him_sits_between_the_posts_and_the_week_and_says_there_is_no_formula():
+    p = build(platforms=["tiktok", "shorts"])
+    ids = [s.id for s in p.sections]
+    assert ids.index("post") + 1 == ids.index("playbook") and ids.index("playbook") + 1 == ids.index("week")
+    section = playbook(platforms=["tiktok", "shorts"])
+    assert "MrBeast" in section.title
+    assert "There is no published MrBeast formula" in section.intro
+    assert "about long videos" in section.intro and "CLIPPER's own step" in section.intro
+
+
+def test_every_line_about_him_says_who_said_it_and_cites_the_page_unless_it_is_a_way_to_find_out():
+    for item in playbook(platforms=["tiktok", "reels", "shorts"]).items:
+        assert item.basis in {"reported", "team", "platform", "method"}, item.text
+        assert bool(item.source) == (item.basis in plan.SOURCED), item.text
+    by_basis: dict[str, list[str]] = {}
+    for item in playbook(platforms=["shorts"]).items:
+        by_basis.setdefault(item.basis, []).append(item.source)
+    assert {basis: sorted(sources) for basis, sources in by_basis.items()} == {
+        "reported": ["guide", "guide", "guide", "podcast"],
+        "method": [""],
+        "team": ["interview"],
+        "platform": ["recs"],
+    }
+
+
+def test_a_reported_line_is_never_presented_as_confirmed_or_as_proven_for_clips():
+    section = playbook(platforms=["shorts"])
+    for item in section.items:
+        if item.basis == "reported":
+            assert plan.BASES["reported"] == "Reported, not verified"
+            quality = plan.REPORTS[item.source]["quality"]
+            assert "not an official publication" in quality or "news site's account" in quality, item.source
+    text = " ".join([section.intro, *(i.text for i in section.items)]).lower()
+    for phrase in ("proves", "proven", "guarantee", "always", "secret"):
+        assert phrase not in text, phrase
+
+
+def test_the_numbers_to_look_for_in_a_short_are_hedged_because_youtubes_own_page_was_not_checked():
+    items = [i for i in playbook(platforms=["shorts"]).items if i.basis == "method"]
+    assert len(items) == 1 and not items[0].source
+    text = items[0].text
+    assert "swiping away" in text and "average view duration" in text and "average percentage viewed" in text
+    assert "Names and places change" in text and "look for the closest" in text
+    assert "your own last ten clips" in text
+
+
+def test_nothing_is_quoted_from_a_page_that_could_not_be_opened():
+    # the note promises this; the only quoted words in the section are CLIPPER's own label on a clip
+    section = playbook(platforms=["shorts"])
+    text = " ".join([section.intro, *(i.text for i in section.items)])
+    assert re.findall(r'"([^"]+)"', text) == ["may over-promise"]
+    for report in plan.REPORTS.values():
+        assert '"' not in report["says"] and '"' not in report["quality"]
+
+
+def test_the_reports_are_real_pages_that_say_what_they_say_and_how_far_to_trust_them():
+    hosts = {"guide": "simonwillison.net", "podcast": "www.sportskeeda.com", "interview": "blog.youtube", "recs": "support.google.com"}
+    assert set(plan.REPORTS) == set(hosts)
+    for key, report in plan.REPORTS.items():
+        url = urlparse(report["url"])
+        assert url.scheme == "https" and url.netloc == hosts[key]
+        assert report["name"] and report["kind"] and report["says"] and report["quality"]
+    # YouTube's own pages are the firm ones; the leaked document is the weakest, and the plan says so
+    assert "published" in plan.REPORTS["interview"]["kind"] and "Published by YouTube itself" in plan.REPORTS["interview"]["quality"]
+    assert "platform's own words" in plan.REPORTS["recs"]["quality"]
+    assert "leaked" in plan.REPORTS["guide"]["kind"] and "not an official publication" in plan.REPORTS["guide"]["quality"]
+    assert "only summaries" in plan.REPORTS["guide"]["quality"]
+
+
+def test_the_plan_lists_exactly_the_reports_its_lines_cite():
+    shorts = build(platforms=["shorts"])
+    assert [r["url"] for r in shorts.reports] == [plan.REPORTS[k]["url"] for k in ("guide", "podcast", "interview", "recs")]
+    assert all(r["checked"] == plan.REPORTS_CHECKED_ON for r in shorts.reports)
+    no_shorts = build(platforms=["tiktok"])
+    assert [r["url"] for r in no_shorts.reports] == [plan.REPORTS[k]["url"] for k in ("guide", "podcast", "interview")]  # no YouTube help page
+    data = shorts.as_dict()
+    assert json.loads(json.dumps(data)) == data and [r["name"] for r in data["reports"]] == [r["name"] for r in shorts.reports]
+
+
+def test_the_note_explains_the_new_labels_and_that_those_pages_were_not_opened_either():
+    note = plan.build(None).note
+    assert "Reported, not verified" in note and "Said by his team" in note
+    assert plan.REPORTS_CHECKED_ON in note
+    assert "could not open those pages either" in note and "quotes nothing from them" in note
+    assert "has not checked any of it" in note
+    assert "long videos, not for clips" in note and "untested on your account" in note
+
+
+def test_what_the_section_says_clipper_does_is_what_it_does():
+    from clipper import cli, drama, hook_generator, profiles, social
+    from clipper.viral_prompt import VIRAL_HIGHLIGHT_PROMPT
+
+    text = " ".join(i.text for i in playbook(platforms=["shorts"]).items)
+    # "marked 'may over-promise' and ranks below a clip that is equal on drama and opening"
+    assert "equal on drama and opening" in text
+    kept = {"title": "k", "drama_score": 7, "opening_score": 2, "promise_score": 2, "virality_score": 5}
+    broken = {**kept, "title": "b", "promise_score": 0, "virality_score": 9}  # a higher generic score does not rescue it
+    assert drama.rank_key(kept) > drama.rank_key(broken)
+    assert drama.over_promises(broken) and not drama.over_promises(kept)
+    # "in the default style CLIPPER asks for the hook line to be the clip's first sentence"
+    assert profiles.DEFAULT_PROFILE == "viral" and "hook_text must be that opening line" in VIRAL_HIGHLIGHT_PROMPT
+    # "its judge scores each clip's first ten seconds"
+    assert drama.OPENING_SECONDS == 10.0
+    # "puts the hook line on screen from the first frame, unless you turn the hook off"
+    assert "from t=0" in hook_generator.generate_hook.__doc__
+    assert cli.build_parser().parse_args(["run", "video.mp4", "--no-hook"]).no_hook is True
+    # "CLIPPER writes three captions for each clip"
+    assert "THREE variants" in social._PROMPT
+
+
+def test_the_text_version_lists_the_section_and_the_reports_with_how_far_to_trust_each():
+    text = build(platforms=["shorts"]).as_text()
+    assert "WHAT MRBEAST IS REPORTED TO DO" in text and "[Reported, not verified]" in text and "[Said by his team]" in text
+    assert "REPORTS AND INTERVIEWS, AND HOW FAR TO TRUST THEM" in text
+    for report in plan.REPORTS.values():
+        assert report["url"] in text and report["quality"] in text
