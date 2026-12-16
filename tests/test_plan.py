@@ -222,9 +222,9 @@ def test_every_line_about_him_says_who_said_it_and_cites_the_page_unless_it_is_a
     for item in playbook(platforms=["shorts"]).items:
         by_basis.setdefault(item.basis, []).append(item.source)
     assert {basis: sorted(sources) for basis, sources in by_basis.items()} == {
-        "reported": ["guide", "guide", "guide", "podcast"],
+        "reported": ["guide", "guide", "guide"],
         "method": [""],
-        "team": ["interview"],
+        "team": ["interview", "interview"],
         "platform": ["recs"],
     }
 
@@ -260,36 +260,72 @@ def test_nothing_is_quoted_from_a_page_that_could_not_be_opened():
 
 
 def test_the_reports_are_real_pages_that_say_what_they_say_and_how_far_to_trust_them():
-    hosts = {"guide": "simonwillison.net", "podcast": "www.sportskeeda.com", "interview": "blog.youtube", "recs": "support.google.com"}
+    hosts = {"guide": "simonwillison.net", "interview": "blog.youtube", "recs": "support.google.com"}
     assert set(plan.REPORTS) == set(hosts)
     for key, report in plan.REPORTS.items():
         url = urlparse(report["url"])
         assert url.scheme == "https" and url.netloc == hosts[key]
         assert report["name"] and report["kind"] and report["says"] and report["quality"]
     # YouTube's own pages are the firm ones; the leaked document is the weakest, and the plan says so
-    assert "published" in plan.REPORTS["interview"]["kind"] and "Published by YouTube itself" in plan.REPORTS["interview"]["quality"]
+    assert "YouTube's own" in plan.REPORTS["interview"]["kind"] and "Published by YouTube itself" in plan.REPORTS["interview"]["quality"]
     assert "platform's own words" in plan.REPORTS["recs"]["quality"]
     assert "leaked" in plan.REPORTS["guide"]["kind"] and "not an official publication" in plan.REPORTS["guide"]["quality"]
-    assert "only summaries" in plan.REPORTS["guide"]["quality"]
+    assert "one blogger's summary" in plan.REPORTS["guide"]["quality"] and "has not seen it" in plan.REPORTS["guide"]["quality"]
+    # the interview page does not mention Shorts or clips, and the plan says so rather than implying it does
+    assert "does not mention Shorts or clips" in plan.REPORTS["interview"]["quality"]
+
+
+def test_each_report_says_whether_it_was_opened_and_the_note_and_the_text_agree():
+    # Simon Willison's post and YouTube's blog were opened and read in full on REPORTS_CHECKED_ON; YouTube Help's page was not (blocked)
+    assert {key: r["opened"] for key, r in plan.REPORTS.items()} == {"guide": True, "interview": True, "recs": False}
+    assert all(isinstance(r["opened"], bool) for r in plan.REPORTS.values())
+    note = plan.build(None).note
+    assert "Two of the pages were opened and read in full" in note and plan.REPORTS_CHECKED_ON in note
+    assert "read through a web search's summary, because CLIPPER could not open it" in note
+    assert "has not seen the leaked document itself" in note
+    text = build(platforms=["shorts"]).as_text()
+    assert text.count("opened and read in full, on") == 2
+    assert text.count("read through a web search's summary, because the page could not be opened, on") == 1
+    # and the plan carries the flag to the page that draws it
+    assert [r["opened"] for r in build(platforms=["shorts"]).as_dict()["reports"]] == [True, True, False]
+
+
+def test_the_lines_do_not_claim_what_the_pages_do_not_say():
+    # Simon Willison's post (opened and read in full) names click-through rate and average view duration, and never an average
+    # percentage viewed, so no line or report attributed to it may claim that third number. It says the first minute has to
+    # capture attention and show the thumbnail's promise will be met; it does not say the first minute is where viewers decide.
+    section = playbook(platforms=["shorts"])
+    cited_to_guide = [i for i in section.items if i.source == "guide"]
+    for text in [*(i.text for i in cited_to_guide), plan.REPORTS["guide"]["says"]]:
+        lowered = text.lower()
+        assert "percentage" not in lowered and "share of the video" not in lowered, text
+        assert "decide" not in lowered, text
+    numbers = next(i for i in cited_to_guide if "click-through rate" in i.text)
+    assert "average view duration" in numbers.text
+    opening = next(i for i in cited_to_guide if "first minute" in i.text)
+    assert "capture the viewer's attention" in opening.text and "what the thumbnail promised will be met" in opening.text
+    # the average percentage viewed is CLIPPER's own suggestion of what to look at in YouTube Studio, labelled as a way to find out
+    method = next(i for i in section.items if i.basis == "method")
+    assert "average percentage viewed" in method.text and not method.source
 
 
 def test_the_plan_lists_exactly_the_reports_its_lines_cite():
     shorts = build(platforms=["shorts"])
-    assert [r["url"] for r in shorts.reports] == [plan.REPORTS[k]["url"] for k in ("guide", "podcast", "interview", "recs")]
+    assert [r["url"] for r in shorts.reports] == [plan.REPORTS[k]["url"] for k in ("guide", "interview", "recs")]
     assert all(r["checked"] == plan.REPORTS_CHECKED_ON for r in shorts.reports)
     no_shorts = build(platforms=["tiktok"])
-    assert [r["url"] for r in no_shorts.reports] == [plan.REPORTS[k]["url"] for k in ("guide", "podcast", "interview")]  # no YouTube help page
+    assert [r["url"] for r in no_shorts.reports] == [plan.REPORTS[k]["url"] for k in ("guide", "interview")]  # no YouTube help page
     data = shorts.as_dict()
     assert json.loads(json.dumps(data)) == data and [r["name"] for r in data["reports"]] == [r["name"] for r in shorts.reports]
 
 
-def test_the_note_explains_the_new_labels_and_that_those_pages_were_not_opened_either():
+def test_the_note_explains_the_new_labels_and_that_nothing_is_quoted_and_it_is_about_long_videos():
     note = plan.build(None).note
     assert "Reported, not verified" in note and "Said by his team" in note
-    assert plan.REPORTS_CHECKED_ON in note
-    assert "could not open those pages either" in note and "quotes nothing from them" in note
-    assert "has not checked any of it" in note
+    assert "Nothing is quoted from any of them" in note
     assert "long videos, not for clips" in note and "untested on your account" in note
+    # the platforms' hashtag pages were still not opened, and the note still says so
+    assert "could not open those pages itself" in note and "it quotes no wording" in note
 
 
 def test_what_the_section_says_clipper_does_is_what_it_does():

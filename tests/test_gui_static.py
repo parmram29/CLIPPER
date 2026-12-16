@@ -226,6 +226,9 @@ def test_the_plan_page_shows_where_each_line_comes_from_and_the_links_it_cites()
     # the reports and interviews the lines about one creator cite, each with how far to trust it
     for field in ("plan.reports", "report.url", "report.name", "report.kind", "report.says", "report.quality"):
         assert field in card, field
+    # and how CLIPPER read each one: in full, or only through a search summary because the page could not be opened
+    for field in ("report.opened", "report.checked", "Opened and read in full on", "because the page could not be opened"):
+        assert field in card, field
     assert 'rel: "noopener noreferrer"' in card and 'target: "_blank"' in card  # outside links never get the page's window
 
 

@@ -1032,7 +1032,10 @@
         h("ul", { class: "plan-list" }, plan.reports.map((report) => h("li", {},
           h("a", { href: report.url, target: "_blank", rel: "noopener noreferrer" }, `${report.name} ↗`),
           h("span", { class: "says small muted" }, `${report.kind}. ${report.says}`),
-          h("span", { class: "says small muted" }, `How far to trust it: ${report.quality}`))))) : null);
+          h("span", { class: "says small muted" }, `How far to trust it: ${report.quality}`),
+          h("span", { class: "says small muted" }, report.opened
+            ? `Opened and read in full on ${report.checked}.`
+            : `Read on ${report.checked} through a web search's summary, because the page could not be opened.`))))) : null);
   }
 
   const HASHTAG_CHOICES = [
