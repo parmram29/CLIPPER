@@ -1,11 +1,15 @@
 """Headless command-line interface for CLIPPER.
 
     clipper doctor [--check-ai]
-    clipper find URL [--clips N] [--profile viral|podcast] [--direction TEXT] ...
+    clipper drive login|ls|get|status|logout   connect Google Drive and download your videos from it
+    clipper youtube login|status|logout|preview|upload   publish a finished clip to your YouTube channel as a Short (private unless you say)
+    clipper find LINK_OR_FILE [--clips N] [--profile viral|podcast] [--direction TEXT] ...
     clipper process SESSION_DIR [--pick 1,3-4 | --top N] [--reframe ...] [--export] ...
-    clipper run URL [--clips N] [--top N] ...
+    clipper run LINK_OR_FILE [--clips N] [--top N] ...      (a YouTube link, or a video file such as a stream recording)
     clipper social SESSION_DIR      write a title, 3 caption angles and hashtags for each clip
     clipper trends [--refresh]      the trend list the captions draw on (web research is experimental, off by default)
+    clipper me [--niches ...]       who you are (niche, topics, country, hashtags per clip) so everything fits you
+    clipper plan                    your plan: what to clip, how to write each post, what a week looks like
     clipper review SESSION_DIR      write a review sheet (CSV) to rate the picks
     clipper export SESSION_DIR      gather finished clips into one folder (for AirDrop)
     clipper eval review.csv         compare the model's scores with your ratings
@@ -22,13 +26,14 @@ import importlib
 import importlib.util
 import json
 import os
+import shlex
 import ssl
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import config, diagnostics, drama, profiles
+from . import config, diagnostics, drama, profiles, sources
 from .windowing import DEFAULT_OVERLAP_SECONDS, DEFAULT_WINDOW_SECONDS
 
 DEFAULT_OUT = "out"
@@ -297,9 +302,14 @@ def resolve_drama_share(args: argparse.Namespace, env: Mapping[str, str] | None 
 
 
 def _find(args: argparse.Namespace) -> dict[str, Any]:
-    ai = config.load_ai_config().as_dict()
+    cfg = config.load_ai_config()
+    for note in cfg.notes:  # settings left over from another service, ignored: say so once per run
+        _log(f"Note: {note}")
+    _log(f"AI: {cfg.describe()}")
+    ai = cfg.as_dict()
     ai.update(prompt_and_window_settings(args))
-    cookies = resolve_cookies(args.cookies)
+    source = sources.classify(args.url)  # a video file needs no YouTube login, so its cookies are not asked for
+    cookies = resolve_cookies(args.cookies) if source.needs_cookies else ""
 
     from .session import find_highlights_only
 
@@ -343,14 +353,21 @@ def _process(
     region: str | None = None,
     auto_trends: bool = True,
     refresh_trends: bool = False,
+    creator: Any = None,
 ) -> dict[str, Any]:
     session = load_session(session_dir)
     chosen = select_highlights(session, pick=pick, top=top)
     # Read these before rendering, so a mistyped --trends path fails now, not after the render.
-    niche_text = resolve_niche(niche)
+    niche_text = resolve_niche(niche, creator=creator)
     trends = (
         load_trends_for_run(
-            trends_file, niche=niche_text, region=region, auto=auto_trends, refresh=refresh_trends
+            trends_file,
+            niche=niche_text,
+            region=region,
+            auto=auto_trends,
+            refresh=refresh_trends,
+            video_info=session.get("video_info"),
+            creator=creator,
         )
         if social
         else None
@@ -359,7 +376,9 @@ def _process(
     reframe = resolve_reframe(requested_reframe)
     if requested_reframe == "auto" and reframe == "centered":
         _log("MediaPipe not installed: using --reframe centered (no face tracking)")
-    resolve_cookies(cookies)
+    source = sources.classify(session["url"])  # raises now, not after the first clip, if the video file has been moved away
+    if source.needs_cookies:
+        resolve_cookies(cookies)
 
     result = render_clips(
         url=session["url"],
@@ -389,7 +408,7 @@ def _process(
     if social:
         failed_indexes = {f["clip_index"] for f in failed}
         rendered = [h for h in chosen if h.get("_highlight_index") not in failed_indexes]
-        _generate_social(session_dir, session, rendered, niche=niche_text, trends=trends)
+        _generate_social(session_dir, session, rendered, niche=niche_text, trends=trends, creator=creator)
     if export or export_to or open_after:
         _export(session_dir, export_to, open_after)
     return result
@@ -497,14 +516,22 @@ def _ytdlp_verbose(enabled: bool):
             os.environ["CLIPPER_YTDLP_VERBOSE"] = previous
 
 
-def resolve_niche(cli_value: str | None, env: Mapping[str, str] | None = None) -> str | None:
+def resolve_niche(cli_value: str | None, env: Mapping[str, str] | None = None, creator: Any = None) -> str | None:
+    """What the account is about: the option or ``CLIPPER_NICHE`` if given, else what the saved profile says (see creator.py)."""
     env = os.environ if env is None else env
-    return (cli_value or env.get("CLIPPER_NICHE") or "").strip() or None
+    return (cli_value or env.get("CLIPPER_NICHE") or "").strip() or (creator.search_text() if creator else "") or None
 
 
-def resolve_region(cli_value: str | None, env: Mapping[str, str] | None = None) -> str | None:
+def resolve_region(cli_value: str | None, env: Mapping[str, str] | None = None, creator: Any = None) -> str | None:
     env = os.environ if env is None else env
-    return (cli_value or env.get("CLIPPER_REGION") or "").strip() or None
+    return (cli_value or env.get("CLIPPER_REGION") or "").strip() or (creator.region if creator else "") or None
+
+
+def saved_creator() -> Any:
+    """The saved profile of the person using CLIPPER (empty if they never made one). Never raises."""
+    from . import creator
+
+    return creator.load()
 
 
 def auto_trends_enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -517,16 +544,39 @@ def auto_trends_enabled(env: Mapping[str, str] | None = None) -> bool:
     return (env.get("CLIPPER_AUTO_TRENDS") or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def live_trends_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Live public feeds (see trend_feeds.py) are ON unless ``CLIPPER_LIVE_TRENDS`` is 0, false, no or off.
+
+    They need no key and no login, are read at most every few hours, and a failure never stops a run.
+    """
+    env = os.environ if env is None else env
+    return (env.get("CLIPPER_LIVE_TRENDS") or "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 def search_ai_config(env: Mapping[str, str] | None = None) -> dict[str, str] | None:
     """The AI settings for trend research: same key and endpoint, optionally a different model
     (``CLIPPER_SEARCH_MODEL``) in case the chat model does not support web search."""
     env = os.environ if env is None else env
     try:
-        ai = config.load_ai_config(env).as_dict()
+        cfg = config.load_ai_config(env)
     except config.ConfigError:
         return None
+    if cfg.is_claude:
+        return None  # the search switches are other providers' (see search_problem)
+    ai = cfg.as_dict()
     ai["model"] = (env.get("CLIPPER_SEARCH_MODEL") or "").strip() or ai["model"]
     return ai
+
+
+def search_problem(env: Mapping[str, str] | None = None) -> str:
+    """Why AI web research cannot run right now, in a sentence (for when ``search_ai_config`` is None)."""
+    from . import llm
+
+    try:
+        cfg = config.load_ai_config(env)
+    except config.ConfigError as exc:
+        return str(exc)
+    return llm.NO_CLAUDE_SEARCH if cfg.is_claude else "AI web research is not available with these settings."
 
 
 def search_api(env: Mapping[str, str] | None = None) -> str:
@@ -535,7 +585,7 @@ def search_api(env: Mapping[str, str] | None = None) -> str:
     ``CLIPPER_SEARCH_API`` can force either. Left unset, an Alibaba endpoint uses the native API,
     which returns the sources a search used (the OpenAI-compatible endpoint never does, per
     Alibaba's docs) and was confirmed to run searches on a real account; any other provider uses
-    the OpenAI-compatible route.
+    the OpenAI-compatible route. (Claude has no route: see ``search_problem``.)
     """
     from urllib.parse import urlparse
 
@@ -545,7 +595,7 @@ def search_api(env: Mapping[str, str] | None = None) -> str:
         raise config.ConfigError(f"CLIPPER_SEARCH_API must be 'auto', 'compat' or 'dashscope', not {value!r}")
     if value != "auto":
         return value
-    host = urlparse(env.get("CLIPPER_BASE_URL") or config.DEFAULT_BASE_URL).hostname or ""
+    host = urlparse(env.get("CLIPPER_BASE_URL") or "").hostname or ""
     return "dashscope" if host.endswith("aliyuncs.com") else "compat"
 
 
@@ -557,13 +607,15 @@ def load_trends_for_run(
     region: str | None = None,
     auto: bool = True,
     refresh: bool = False,
+    video_info: Mapping[str, Any] | None = None,
+    creator: Any = None,
 ):
     """Work out which trends the captions should use, and say what was found.
 
     In order: a file you named (``--trends`` / ``$CLIPPER_TRENDS``), then ``./trends.txt`` if you
-    have filled it in, then automatic web research (cached, refreshed every few days). A path
-    you asked for that does not exist is an error; nothing found is just a note, and captions
-    are still written.
+    have filled it in, then the live public feeds (on by default; refreshed on their own every few
+    hours), then the experimental AI web research if you switched it on. A path you asked for that
+    does not exist is an error; nothing found is just a note, and captions are still written.
     """
     from . import trend_research
     from . import trends as trends_mod
@@ -581,22 +633,36 @@ def load_trends_for_run(
         _log(trends_mod.describe(loaded, explicit))
         return loaded
 
-    # Research runs if it is switched on, or if you asked for it right now with --refresh-trends;
-    # --no-auto-trends beats both.
+    # Live public feeds: on by default, cached for a few hours, and never able to stop a run.
+    # --no-auto-trends turns them off for this run.
+    if auto and live_trends_enabled(env):
+        from . import trend_feeds
+
+        found = trend_feeds.auto_feeds(
+            niche=niche, region=resolve_region(region, env, creator), video_info=video_info, force=refresh, log=_log, env=env,
+            topics=creator.topics if creator else (), category=creator.news_category() if creator else None,
+        )
+        if found:
+            _log(trends_mod.describe(found))
+            return found
+
+    # The experimental AI web research runs if it is switched on (CLIPPER_AUTO_TRENDS=1), or if you
+    # asked for a refresh right now and the live sources gave nothing; --no-auto-trends beats both.
     if auto and (refresh or auto_trends_enabled(env)):
         ai = search_ai_config(env)
         if ai:
             found = trend_research.auto_trends(
                 ai,
                 niche=niche,
-                region=resolve_region(region, env),
+                region=resolve_region(region, env, creator),
                 force=refresh,
                 log=_log,
                 api=search_api(env),
             )
             _log(trends_mod.describe(found))
             return found
-        _log(trends_mod.describe(None, explicit))  # wanted, but there is no key to do it with
+        _log(search_problem(env))  # wanted, but it cannot be done (no key, or Claude, which has no search route)
+        _log(trends_mod.describe(None, explicit))
         return None
     return None  # research is off and there is no list: nothing to report on every run
 
@@ -610,6 +676,7 @@ def _generate_social(
     force: bool = False,
     niche: str | None = None,
     trends: Any = None,
+    creator: Any = None,
 ) -> int:
     """Write a title, caption and hashtags for each chosen clip. Returns how many were written.
 
@@ -631,7 +698,7 @@ def _generate_social(
         if not force and social_mod.load_social(session_dir, index):
             continue
         try:
-            copy = social_mod.generate_social_copy(h, ai, language=language, niche=niche, trends=trends)
+            copy = social_mod.generate_social_copy(h, ai, language=language, niche=niche, trends=trends, creator=creator)
         except Exception as exc:  # noqa: BLE001
             _log(f"Could not write a caption for clip {index + 1}: {str(exc)[:200]}")
             continue
@@ -652,7 +719,8 @@ def _export(session_dir: str | Path, dest: str | None, open_after: bool) -> None
 
     result = export_mod.export_clips(session_dir, dest)
     print(f"\nExported {len(result.clips)} clip(s) to: {result.dest}")
-    print("   captions.txt has a ready-to-paste caption for each; review.csv is the review sheet.")
+    print("   Each clip has a matching .txt (same name) with its caption and hashtags; captions.txt has them all.")
+    print("   review.csv is the review sheet.")
     if sys.platform == "darwin":
         print("   To AirDrop: select the clips in Finder, then Share > AirDrop.")
     if open_after and not export_mod.reveal(result.dest):
@@ -689,13 +757,13 @@ def _process_options(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _cmd_process(args: argparse.Namespace) -> int:
-    result = _process(args.session_dir, pick=args.pick, top=args.top, **_process_options(args))
+    result = _process(args.session_dir, pick=args.pick, top=args.top, creator=saved_creator(), **_process_options(args))
     return 1 if result["failed"] else 0
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
     session = _find(args)
-    result = _process(session["session_dir"], pick=None, top=args.top, **_process_options(args))
+    result = _process(session["session_dir"], pick=None, top=args.top, creator=saved_creator(), **_process_options(args))
     return 1 if result["failed"] else 0
 
 
@@ -703,7 +771,8 @@ def _cmd_social(args: argparse.Namespace) -> int:
     session = load_session(args.session_dir)
     chosen = select_highlights(session, pick=args.pick, top=args.top)
     ai = config.load_ai_config().as_dict()
-    niche = resolve_niche(args.niche)
+    creator = saved_creator()
+    niche = resolve_niche(args.niche, creator=creator)
     written = _generate_social(
         args.session_dir,
         session,
@@ -711,12 +780,15 @@ def _cmd_social(args: argparse.Namespace) -> int:
         ai=ai,
         force=args.force,
         niche=niche,
+        creator=creator,
         trends=load_trends_for_run(
             args.trends,
             niche=niche,
             region=args.region,
             auto=not args.no_auto_trends,
             refresh=args.refresh_trends,
+            video_info=session.get("video_info"),
+            creator=creator,
         ),
     )
     if written == 0:
@@ -728,6 +800,14 @@ def _cmd_trends(args: argparse.Namespace) -> int:
     from . import trends as trends_mod
 
     path = args.file or os.environ.get("CLIPPER_TRENDS") or trends_mod.DEFAULT_TRENDS_FILE
+    if args.init_sites:
+        from . import trend_sites
+
+        created = trend_sites.init_template()
+        print(f"Created {created}.")
+        print("Open it, add the trend or virality websites you use (one address per line), and save.")
+        print("Then `clipper trends --live` shows whether each one could be read.")
+        return 0
     if args.init:
         created = trends_mod.init_template(path)
         print(f"Created {created}.")
@@ -739,15 +819,29 @@ def _cmd_trends(args: argparse.Namespace) -> int:
 
     from . import trend_research
 
-    niche = resolve_niche(args.niche)
-    region = resolve_region(args.region)
+    creator = saved_creator()
+    niche = resolve_niche(args.niche, creator=creator)
+    region = resolve_region(args.region, creator=creator)
 
     if args.diagnose:
         ai = search_ai_config()
         if ai is None:
-            raise config.ConfigError("No API key configured. Set CLIPPER_API_KEY in .env to test web search.")
+            raise config.ConfigError(search_problem())
         for line in trend_research.diagnose(ai, niche=niche, region=region, api=search_api()):
             print(line)
+        return 0
+
+    if args.live:
+        from . import trend_feeds
+
+        found = trend_feeds.auto_feeds(
+            niche=niche, region=region, force=True, log=_log, topics=creator.topics, category=creator.news_category()
+        )
+        if found is None:
+            print("Nothing could be read. Check your internet connection and try again; the lines above say which source failed.")
+            return 1
+        print(trends_mod.describe(found))
+        print(found.text)
         return 0
 
     manual = trends_mod.load_trends(path)
@@ -763,7 +857,7 @@ def _cmd_trends(args: argparse.Namespace) -> int:
     if args.refresh:
         ai = search_ai_config()
         if ai is None:
-            raise config.ConfigError("No API key configured. Set CLIPPER_API_KEY in .env to research trends.")
+            raise config.ConfigError(search_problem())
         trend_research.auto_trends(ai, niche=niche, region=region, force=True, log=_log, api=search_api())
     report = trend_research.load_cache(cache_file)
     if report is None:
@@ -771,6 +865,69 @@ def _cmd_trends(args: argparse.Namespace) -> int:
         return 1 if args.refresh else 0
     print(trends_mod.describe(trend_research.to_trends(report)))
     _print_report(report)
+    return 0
+
+
+ME_OPTIONS = {
+    "niches": "niches", "about": "about", "topics": "topics", "country": "region", "platforms": "platforms", "hashtags": "hashtags",
+    "brand_tag": "brand_tag", "voice": "voice", "avoid": "avoid", "cta": "call_to_action", "posts_per_week": "posts_per_week",
+}
+
+
+def _cmd_me(args: argparse.Namespace) -> int:
+    from . import creator, niches
+
+    if args.list:
+        group = ""
+        for niche in niches.PACKS:
+            if niche.group != group:
+                group = niche.group
+                print(f"\n{group}")
+            print(f"  {niche.id:20} {niche.label}: {niche.blurb}")
+        print("\nExample: clipper me --niches gaming-funny --topics \"GTA 6, Fortnite\" --country \"United States\"")
+        return 0
+    given = {key: getattr(args, name) for name, key in ME_OPTIONS.items() if getattr(args, name) is not None}
+    if args.clear:
+        try:
+            had = creator.forget()
+        except OSError as exc:
+            raise ValueError(f"could not delete {creator.path()}: {exc.strerror or exc}") from None
+        print("Forgot everything saved." if had else "Nothing was saved.")
+        return 0
+    current = creator.load()
+    if given:
+        merged = {**current.as_dict(), **given}
+        if "about" in given and "niches" not in given and not current.niches:
+            merged["niches"] = [n.id for n in niches.match(given["about"])[: niches.MAX_NICHES]]  # a match to start from, shown below
+        try:
+            current = creator.clean(merged)
+        except creator.CreatorError as exc:
+            raise ValueError(str(exc)) from None
+        try:
+            where = creator.save(current)
+        except OSError as exc:
+            raise ValueError(f"could not save to {creator.path()}: {exc.strerror or exc}") from None
+        print(f"Saved to {where}")
+    packs = current.packs()
+    print("Niches:         " + (" / ".join(f"{p.label} [{p.id}]" for p in packs) or "none chosen (clipper me --list shows the choices)"))
+    print(f"About:          {current.about or '-'}")
+    print(f"Topics:         {', '.join(current.topics) or '-'}")
+    print(f"Country:        {current.region or '- (trends are read for the United States)'}")
+    print("Posts to:       " + ", ".join(creator.PLATFORMS[k] for k in current.platforms))
+    print(f"Hashtags/clip:  {current.hashtags}" + (f", plus your own #{current.brand_tag}" if current.brand_tag else ""))
+    print(f"Voice:          {current.voice or '-'}")
+    print(f"Never use:      {', '.join(current.avoid) or '-'}")
+    print(f"Call to action: {current.call_to_action or '-'}")
+    print(f"Posts per week: {current.posts_per_week}")
+    if not current.saved:
+        print("\nNothing saved yet. Try: clipper me --niches gaming-funny --topics \"GTA 6\"   (or use My plan in the app)")
+    return 0
+
+
+def _cmd_plan(args: argparse.Namespace) -> int:
+    from . import plan
+
+    print(plan.build(saved_creator()).as_text())
     return 0
 
 
@@ -847,6 +1004,125 @@ def _cmd_review(args: argparse.Namespace) -> int:
     return 0
 
 
+def _drive_file_id(text: str) -> str:
+    """The Drive file id in a share link, ``drive:<id>`` or a bare id."""
+    if sources.DRIVE_ID.fullmatch(text.strip()):
+        return text.strip()
+    source = sources.classify(text)
+    if source.kind != "drive":
+        raise ValueError("That isn't a Google Drive file. Give a Drive link, drive:<id>, or the file id that `clipper drive ls` shows.")
+    return source.ref
+
+
+def _cmd_drive(args: argparse.Namespace) -> int:
+    from . import drive as drive_module, oauth
+
+    store = oauth.TokenStore(oauth.default_store_path())
+    action = args.drive_action
+    if action == "status":
+        print(oauth.status(store)["message"])
+        return 0
+    if action == "logout":
+        print(oauth.disconnect(store))
+        return 0
+
+    client = oauth.load_client()  # says how to set it up if the client ID and secret are missing
+    if action == "login":
+        import webbrowser
+
+        tokens = oauth.login_in_browser(
+            oauth.Logins(client, store), open_url=(lambda address: False) if args.no_browser else webbrowser.open, log=_log
+        )
+        print(f"Connected{' as ' + tokens.email if tokens.email else ''}. See your videos with:  clipper drive ls")
+        return 0
+
+    drive = drive_module.Drive(oauth.GoogleSession(client, store))
+    if action == "ls":
+        files, more = drive.list_videos(search=args.search or "", page_size=args.limit)
+        if not files:
+            print("No videos found in your Google Drive" + (f" matching '{args.search}'." if args.search else "."))
+            return 0
+        for f in files:
+            length = f"{int(f.duration) // 3600}h{int(f.duration) % 3600 // 60:02d}m" if f.duration and f.duration >= 3600 else (f"{int(f.duration) // 60}m{int(f.duration) % 60:02d}s" if f.duration else "")
+            size = f"{f.size / 1e9:.1f} GB" if f.size and f.size >= 1e8 else (f"{(f.size or 0) / 1e6:.0f} MB")
+            print(f"  {f.id}  {size:>8}  {length:>7}  {f.modified[:10]}  {f.name}")
+        print("\nClip one with:  clipper run drive:<id>" + ("   (more videos match: use --search to narrow them down)" if more else ""))
+        return 0
+    path = drive.download(_drive_file_id(args.file), Path(args.out) / "uploads", _log)
+    print(f"\nSaved: {path}\nClip it with:  clipper run {shlex.quote(str(path))}")
+    return 0
+
+
+def _show_shorts_post(post: Any) -> None:
+    print(f"Title:       {post.title}")
+    if post.description:
+        print("Description:")
+        for line in post.description.splitlines():
+            print(f"  {line}" if line else "")
+    if post.tags:
+        print(f"Tags:        {', '.join(post.tags)}")
+
+
+def _cmd_youtube(args: argparse.Namespace) -> int:
+    """Connect YouTube and publish one finished clip as a Short. This is the only place that builds the uploader: nothing is posted unless
+    this command is run for that clip, and it is private unless the person says otherwise and confirms it."""
+    from . import oauth, youtube as yt
+
+    service = oauth.YOUTUBE
+    store = oauth.TokenStore(oauth.default_store_path(service=service))
+    action = args.youtube_action
+    if action == "status":
+        print(oauth.status(store, service=service)["message"])
+        return 0
+    if action == "logout":
+        print(oauth.disconnect(store, service))
+        return 0
+    if action == "login":
+        import webbrowser
+
+        client = oauth.load_client(service=service)  # says how to set it up if the client ID and secret are missing
+        oauth.login_in_browser(
+            oauth.Logins(client, store, service=service), open_url=(lambda address: False) if args.no_browser else webbrowser.open, log=_log
+        )
+        print("Connected to YouTube. Publish a clip with:  clipper youtube upload <session folder> --clip 1")
+        return 0
+
+    index = args.clip - 1
+    if index < 0:
+        raise ValueError("--clip counts from 1: the number at the start of the clip's file name.")
+    post = yt.clip_post(args.session_dir, index)
+    if action == "preview":
+        _show_shorts_post(post)
+        print("\nNothing was uploaded. Upload it with:  clipper youtube upload " + f"{shlex.quote(str(args.session_dir))} --clip {args.clip}")
+        return 0
+
+    video = yt.clip_file(args.session_dir, index)
+    if not video.is_file():
+        raise ValueError(f"Clip {args.clip} isn't made yet. Make it with: clipper process {shlex.quote(str(args.session_dir))} --pick {args.clip}")
+    privacy = yt.check_privacy(args.privacy)
+    if privacy == "public" and not args.confirm_public:
+        raise ValueError("Public means anyone can watch it straight away. Add --confirm-public to say that is what you want, or leave --privacy out to upload it as private.")
+    before = yt.load_record(args.session_dir, index)
+    if before and not args.again:
+        raise ValueError(
+            f"Clip {args.clip} was already uploaded ({before['privacy']}): {before['url']}\nAdd --again to upload it a second time."
+        )
+    _show_shorts_post(post)
+    print()
+    session = oauth.GoogleSession(oauth.load_client(service=service), store, service=service)
+    result = yt.Uploader(session).upload(video, post, privacy=privacy, notify=args.notify, log=_log)
+    try:
+        yt.save_record(args.session_dir, index, result)
+    except OSError as exc:  # the video is up; only the note that says so could not be written
+        print(f"(Could not write the note that this clip was uploaded: {exc})", file=sys.stderr)
+    print(f"\nUploaded as {result.privacy}: {result.url}")
+    if result.privacy != privacy:
+        print(f"YouTube made it {result.privacy}, not {privacy}.")
+    if result.privacy != "public":
+        print(f"Check it, and make it public when you are happy with it, in YouTube Studio: {result.studio_url}")
+    return 0
+
+
 def _cmd_export(args: argparse.Namespace) -> int:
     _export(args.session_dir, args.to, args.open)
     return 0
@@ -858,6 +1134,11 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     rated = evaluation.load_rated(args.csv)
     print(evaluation.format_report(evaluation.evaluate(rated, good=args.good, k=args.k)))
     return 0
+
+def _cmd_gui(args: argparse.Namespace) -> int:
+    from .gui import server
+
+    return server.serve(Path.cwd(), args.out, port=args.port, open_browser=not args.no_browser)
 
 
 def _ffmpeg_install_hint(platform: str | None = None) -> str:
@@ -936,6 +1217,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     except (OSError, subprocess.SubprocessError) as exc:
         fail(f"ffmpeg not runnable ({ffmpeg}): {exc}. {_ffmpeg_install_hint()}")
 
+    # CLIPPER: which encoder every render step will use (see encoding.py). On a laptop the hardware one is what makes
+    # a clip take a minute instead of many; tried with a test frame, so this says what will really happen.
+    from . import encoding
+
+    encoder = encoding.choose()
+    if encoder.hardware:
+        ok(f"video encoder: {encoder.name}, built into this computer ({encoder.reason})")
+    else:
+        warn(f"video encoder: libx264 on the CPU, which is slow on a laptop ({encoder.reason})")
+
     for module, purpose in (
         ("yt_dlp", "downloads"),
         ("cv2", "video frames"),
@@ -994,11 +1285,33 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     cfg = None
     try:
         cfg = config.load_ai_config()
-        ok(f"AI: model {cfg.model} @ {cfg.base_url} (key {cfg.masked_key})")
+        ok(f"AI: {cfg.describe()}")
+        for note in cfg.notes:
+            warn(note)
     except config.ConfigError as exc:
         warn(str(exc))
 
-    if args.check_ai and cfg:
+    from . import transcribe
+
+    listening = transcribe.status()
+    (ok if listening["ok"] else warn)(listening["message"])
+
+    from . import oauth
+
+    google = oauth.status(oauth.TokenStore(oauth.default_store_path()))
+    ok(google["message"] if google["configured"] else "Google Drive: not set up (optional, for clipping videos straight from Drive; the README has the steps)")
+    shorts_link = oauth.status(oauth.TokenStore(oauth.default_store_path(service=oauth.YOUTUBE)), service=oauth.YOUTUBE)
+    ok(shorts_link["message"] if shorts_link["configured"] else "YouTube: not set up (optional, for publishing clips to your channel as Shorts; the README has the steps)")
+
+    if args.check_ai and cfg and cfg.is_claude:
+        try:
+            from . import claude_client
+
+            text, usage = claude_client.from_ai(cfg.as_dict(), "Reply with the single word: ok", max_tokens=5)
+            ok(f"Claude answered: {text!r} ({usage['prompt_tokens']} tokens in, {usage['completion_tokens']} out)")
+        except Exception as exc:  # noqa: BLE001
+            fail(f"AI endpoint call failed: {str(exc)[:500]}")
+    elif args.check_ai and cfg:
         try:
             from openai import OpenAI
 
@@ -1074,12 +1387,16 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument(
             "--refresh-trends",
             action="store_true",
-            help="research trends now (even though automatic research is off by default), "
-            "instead of using the cached result",
+            help="read the live trend feeds now, instead of using the result saved in the last few hours",
         )
 
     def add_find_args(sp: argparse.ArgumentParser) -> None:
-        sp.add_argument("url")
+        sp.add_argument(
+            "url",
+            metavar="LINK_OR_FILE",
+            help="a YouTube link, or a video file on this computer (a stream recording, say). A file is listened to, "
+            "so it needs speech-to-text: see CLIPPER_STT_API_KEY in .env.example",
+        )
         sp.add_argument("--clips", type=int, default=5, help="how many highlights to request (default 5)")
         sp.add_argument("--sub-lang", default="en", help="subtitle language to fetch (default en)")
         sp.add_argument(
@@ -1198,10 +1515,40 @@ def build_parser() -> argparse.ArgumentParser:
         help="test each web-search request form on its own and show exactly what came back "
         "(a few small AI calls; writes nothing)",
     )
+    trends.add_argument(
+        "--init-sites",
+        action="store_true",
+        help="create trend_sites.txt, where you list trend or virality websites for CLIPPER to read as well",
+    )
+    trends.add_argument(
+        "--live",
+        action="store_true",
+        help="read the live public feeds now (Google Trends, Wikipedia, search suggestions), say how each "
+        "one went, and save the result. This is what runs on its own every few hours",
+    )
     trends.add_argument("--niche", help="what your account is about (default: $CLIPPER_NICHE)")
     trends.add_argument("--region", help="where your audience is (default: $CLIPPER_REGION)")
     trends.add_argument("--file", metavar="FILE", help="your own file (default: $CLIPPER_TRENDS, then ./trends.txt)")
     trends.set_defaults(func=_cmd_trends)
+
+    me = sub.add_parser("me", help="see or change who you are (niche, topics, country, hashtags) so captions and trends fit you")
+    me.add_argument("--niches", help="up to three, comma separated; `clipper me --list` shows the choices")
+    me.add_argument("--list", action="store_true", help="list the niches you can pick")
+    me.add_argument("--about", help="what your account is about, in your words")
+    me.add_argument("--topics", help="the games, shows or people you cover, comma separated (up to 6)")
+    me.add_argument("--country", help="where your audience is, e.g. 'United States' or 'uk'")
+    me.add_argument("--platforms", help="where you post: tiktok, reels, shorts (comma separated)")
+    me.add_argument("--hashtags", help="hashtags per clip, 3 to 5 (default 4)")
+    me.add_argument("--brand-tag", help="your own hashtag, put on every clip")
+    me.add_argument("--voice", help="how you talk, in a sentence, so captions sound like you")
+    me.add_argument("--avoid", help="words or tags to never use, comma separated")
+    me.add_argument("--cta", help="what your pinned comment can point to, e.g. 'Full stream on my channel'")
+    me.add_argument("--posts-per-week", help="how many clips a week you want to post (default 5)")
+    me.add_argument("--clear", action="store_true", help="forget everything saved")
+    me.set_defaults(func=_cmd_me)
+
+    plan = sub.add_parser("plan", help="print your plan: what to clip, how to write each post, what a week looks like")
+    plan.set_defaults(func=_cmd_plan)
 
     check = sub.add_parser(
         "check",
@@ -1235,13 +1582,57 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--k", type=int, default=3, help="check the model's top K picks (default 3)")
     evaluate.set_defaults(func=_cmd_eval)
 
+    drive = sub.add_parser("drive", help="connect Google Drive, then list and download your videos from it")
+    drive_sub = drive.add_subparsers(dest="drive_action", required=True)
+    login = drive_sub.add_parser("login", help="sign in to Google in your browser and allow CLIPPER to read your Drive videos")
+    login.add_argument("--no-browser", action="store_true", help="print the sign-in address instead of opening the browser")
+    drive_sub.add_parser("logout", help="disconnect Google Drive and have Google forget the permission")
+    drive_sub.add_parser("status", help="say whether Google Drive is set up and connected (no internet needed)")
+    ls = drive_sub.add_parser("ls", help="list the videos in your Drive, newest first")
+    ls.add_argument("--search", help="only videos whose name contains these words")
+    ls.add_argument("--limit", type=int, default=20, help="how many to list (default 20)")
+    get = drive_sub.add_parser("get", help="download one video from Drive (clipper run drive:<id> does this by itself)")
+    get.add_argument("file", metavar="LINK_OR_ID", help="a Drive share link, drive:<id>, or the id from `clipper drive ls`")
+    get.add_argument("--out", default=DEFAULT_OUT, help=f"output folder; the video goes in its uploads folder (default ./{DEFAULT_OUT})")
+    drive.set_defaults(func=_cmd_drive)
+
+    shorts = sub.add_parser("youtube", help="publish finished clips to your own YouTube channel as Shorts (private unless you say otherwise)")
+    shorts_sub = shorts.add_subparsers(dest="youtube_action", required=True)
+    shorts_login = shorts_sub.add_parser("login", help="sign in to Google in your browser and allow CLIPPER to upload videos to your YouTube channel")
+    shorts_login.add_argument("--no-browser", action="store_true", help="print the sign-in address instead of opening the browser")
+    shorts_sub.add_parser("logout", help="disconnect YouTube and have Google forget the permission")
+    shorts_sub.add_parser("status", help="say whether YouTube is set up and connected (no internet needed)")
+    for name, text in (
+        ("preview", "show the title, description and tags that would be sent for a clip, and upload nothing"),
+        ("upload", "upload one finished clip to your channel (private unless you add --privacy)"),
+    ):
+        each = shorts_sub.add_parser(name, help=text)
+        each.add_argument("session_dir")
+        each.add_argument("--clip", type=int, required=True, metavar="N", help="which clip, counting from 1 (the number at the start of its file name)")
+        if name == "upload":
+            each.add_argument("--privacy", choices=("private", "unlisted", "public"), default="private", help="who can watch it (default private: only you)")
+            each.add_argument("--confirm-public", action="store_true", help="needed with --privacy public: it says you mean it")
+            each.add_argument("--notify", action="store_true", help="tell your channel's subscribers about the video (off by default)")
+            each.add_argument("--again", action="store_true", help="upload the clip even though it was uploaded before")
+    shorts.set_defaults(func=_cmd_youtube)
+
+    gui = sub.add_parser(
+        "gui",
+        help="open the point-and-click app in your browser (the same commands, no typing)",
+    )
+    gui.add_argument("--port", type=int, default=8765, help="where to listen on this computer (default 8765)")
+    gui.add_argument("--no-browser", action="store_true", help="do not open the browser; print the address instead")
+    gui.add_argument("--out", default=DEFAULT_OUT, help=f"where sessions are kept (default ./{DEFAULT_OUT})")
+    gui.set_defaults(func=_cmd_gui)
+
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     global _CA_FALLBACK
     args = build_parser().parse_args(argv)
-    config.load_dotenv_if_present()
+    if args.command != "gui":  # the app re-reads .env for every job instead, so edits to it take effect
+        config.load_dotenv_if_present()
     _CA_FALLBACK = ensure_ca_certificates()
     try:
         return args.func(args)

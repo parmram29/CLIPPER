@@ -188,4 +188,5 @@ def test_empty_values_from_a_fresh_env_file_mean_not_set(tmp_path, monkeypatch):
     # .env.example ships `CLIPPER_NICHE=` and `CLIPPER_TRENDS=` with nothing after the sign
     monkeypatch.chdir(tmp_path)
     assert cli.resolve_niche(None, {"CLIPPER_NICHE": ""}) is None
-    assert cli.load_trends_for_run(None, {"CLIPPER_TRENDS": ""}) is None  # default ./trends.txt, which is absent here
+    # default ./trends.txt, which is absent here. Live feeds are off so this never reaches the internet (on a connected computer it would find some).
+    assert cli.load_trends_for_run(None, {"CLIPPER_TRENDS": "", "CLIPPER_LIVE_TRENDS": "0"}) is None

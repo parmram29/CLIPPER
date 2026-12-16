@@ -28,6 +28,13 @@ DRAMA_MIN = 6
 # Opening score (0-3) of the first ten seconds alone. At or below this the opening is flat.
 OPENING_FLAT_MAX = 1
 OPENING_SECONDS = 10.0
+# Promise score (0-2): does the clip keep what its own title and hook promise? 2 kept, 1 partly, 0 not at all.
+# The judge reads the opening, the last ten seconds and the text between, so a payoff at the end is seen.
+# At or below this the title or hook says more than the clip shows.
+PROMISE_BROKEN_MAX = 0
+CLOSING_SECONDS = 10.0
+# What a pick that was judged before this score existed counts as when ranking: neither a bonus nor a penalty.
+PROMISE_NEUTRAL = 1
 # 6 of 8.
 DEFAULT_SHARE = 0.75
 
@@ -64,6 +71,21 @@ def opening_score(highlight: Mapping[str, Any]) -> int | None:
     return None if number is None else max(0, min(3, int(round(number))))
 
 
+def promise_score(highlight: Mapping[str, Any]) -> int | None:
+    """The judged promise score (0-2), or None if this pick was never judged on it (older sessions)."""
+    number = _number(highlight.get("promise_score"))
+    return None if number is None else max(0, min(2, int(round(number))))
+
+
+def over_promises(highlight: Mapping[str, Any]) -> bool:
+    """True when the judge found that the title or hook promises something the clip never shows.
+
+    A pick with no promise score is not flagged: nothing was judged, so nothing is claimed.
+    """
+    score = promise_score(highlight)
+    return score is not None and score <= PROMISE_BROKEN_MAX
+
+
 def is_judged(highlight: Mapping[str, Any]) -> bool:
     return drama_score(highlight) is not None
 
@@ -84,13 +106,21 @@ def has_flat_opening(highlight: Mapping[str, Any]) -> bool:
     return score is not None and score <= OPENING_FLAT_MAX
 
 
-def rank_key(highlight: Mapping[str, Any]) -> tuple[float, float, float, float]:
+def rank_key(highlight: Mapping[str, Any]) -> tuple[float, float, float, float, float]:
     """Sort key where bigger is better: drama scenes first, then how dramatic, then how strong the
-    opening is, then the generic virality score. A pick that was never judged ranks on virality alone."""
+    opening is, then whether the clip keeps what its title and hook promise, then the generic
+    virality score. A pick that was never judged ranks on virality alone."""
     score = drama_score(highlight)
     if score is None:
-        return (0, 0, 0, virality(highlight))
-    return (1 if score >= DRAMA_MIN else 0, score, opening_score(highlight) or 0, virality(highlight))
+        return (0, 0, 0, 0, virality(highlight))
+    promise = promise_score(highlight)
+    return (
+        1 if score >= DRAMA_MIN else 0,
+        score,
+        opening_score(highlight) or 0,
+        PROMISE_NEUTRAL if promise is None else promise,
+        virality(highlight),
+    )
 
 
 def required_count(total: int, share: float = DEFAULT_SHARE) -> int:
@@ -130,6 +160,8 @@ class Row:
     is_drama: bool
     flat_opening: bool
     why: str
+    promise: int | None = None
+    over_promises: bool = False
 
 
 @dataclass(frozen=True)
@@ -146,6 +178,10 @@ class Report:
     def flat_openings(self) -> list[int]:
         return [row.number for row in self.rows if row.flat_opening]
 
+    @property
+    def over_promising(self) -> list[int]:
+        return [row.number for row in self.rows if row.over_promises]
+
 
 def check(highlights: Iterable[Mapping[str, Any]], share: float = DEFAULT_SHARE) -> Report:
     """Count the drama scenes among the picks and compare with the share they must make up."""
@@ -160,6 +196,8 @@ def check(highlights: Iterable[Mapping[str, Any]], share: float = DEFAULT_SHARE)
             is_drama=is_drama(h),
             flat_opening=has_flat_opening(h),
             why=str(h.get("drama_why", "") or ""),
+            promise=promise_score(h),
+            over_promises=over_promises(h),
         )
         for i, h in enumerate(picks, 1)
     )
@@ -187,9 +225,10 @@ def format_report(report: Report) -> str:
     for row in report.rows:
         drama = "  - " if row.drama is None else f"{row.drama:>3} "
         opening = " -" if row.opening is None else f" {row.opening}"
+        promise = " -" if row.promise is None else f" {row.promise}"
         mark = "" if row.is_drama else "   <- not a drama scene"
         why = f"  ({row.why})" if row.why else ""
-        lines.append(f"  {row.number:>2}. drama{drama} open{opening}  {row.category:<9} {row.title[:58]}{why}{mark}")
+        lines.append(f"  {row.number:>2}. drama{drama} open{opening} promise{promise}  {row.category:<9} {row.title[:58]}{why}{mark}")
     if report.judged < report.total:
         unjudged = report.total - report.judged
         lines.append(
@@ -199,6 +238,12 @@ def format_report(report: Report) -> str:
     if report.flat_openings:
         numbers = ", ".join(str(n) for n in report.flat_openings)
         lines.append(f"  Flat opening (the first {OPENING_SECONDS:.0f} seconds are set-up): pick(s) {numbers}.")
+    if report.over_promising:
+        numbers = ", ".join(str(n) for n in report.over_promising)
+        lines.append(
+            f"  Over-promises (the title or hook says more than the clip shows; promise 0 of 2): pick(s) {numbers}. "
+            "Post these with a different title, or pick another moment."
+        )
     if not report.passed:
         lines.append(
             "  Too few drama scenes. Try a different video or `--direction \"only arguments, call-outs and "

@@ -1,10 +1,12 @@
 """Session orchestration for the find-highlights phase."""
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from . import drive, sources, transcribe
 from .constants import resolve_output_language
 from .helpers import debug_log
 from .highlight_finder import parse_requested_ranges
@@ -13,6 +15,75 @@ from .srt_parser import extract_transcript_for_highlight, parse_srt
 from .subtitle_downloader import download_caption_words, download_subtitle_only
 
 LogFn = Callable[[str], None]
+
+NO_CAPTIONS_HELP = (
+    "Try another subtitle language or a video that has subtitles. A video file works without any: give CLIPPER the file "
+    "instead of the link and it listens to it."
+)
+
+
+def readable_title(file_name: str) -> str:
+    """A recording's file name as a title, or "" when it is only a date and a counter ("2026-11-20 14-33-02").
+
+    The title seeds the trend search, so a name that says nothing is better left out than searched for.
+    """
+    text = " ".join(re.sub(r"[_.\-]+", " ", Path(file_name).stem).split())
+    letters = sum(c.isalpha() for c in text)
+    digits = sum(c.isdigit() for c in text)
+    return text if letters >= 6 and digits <= letters else ""
+
+
+def _from_youtube(
+    url: str, subtitle_language: str, session_dir: Path, temp_dir: Path, cookies_path: str, log: LogFn
+) -> tuple[str, dict[str, Any], str | None, str, dict[str, Any]]:
+    """The captions YouTube already has: ``(srt, video info, word-timing file, subtitle language, source)``."""
+    log(f"Downloading {subtitle_language.upper()} subtitle (no video)...")
+    srt_path, video_info = download_subtitle_only(
+        url=url,
+        subtitle_language=subtitle_language,
+        temp_dir=temp_dir,
+        cookies_path=cookies_path,
+        log=log,
+    )
+
+    if not srt_path:
+        raise RuntimeError(f"No subtitle available for language: {subtitle_language.upper()}. {NO_CAPTIONS_HELP}")
+
+    if video_info.get("title"):
+        log(f"Video: {video_info['title']}")
+    if video_info.get("channel"):
+        log(f"Channel: {video_info['channel']}")
+    log(f"Subtitle download success: {srt_path}")
+
+    # Step 1b: original-language caption word-timing (for word-by-word captions).
+    # Independent of the highlight subtitle language; skipped silently if the
+    # video has no original auto-caption track.
+    caption_words_path: str | None = None
+    try:
+        caption_words_path = download_caption_words(
+            url=url,
+            temp_dir=session_dir,
+            cookies_path=cookies_path,
+            log=log,
+        )
+    except Exception as e:
+        log(f"Caption word-timing unavailable: {str(e)[:200]}")
+    return srt_path, video_info, caption_words_path, subtitle_language, {"kind": "youtube", "name": video_info.get("title", "")}
+
+
+def _from_file(
+    source: sources.Source, media: sources.MediaInfo, session_dir: Path, temp_dir: Path, cache_dir: Path, log: LogFn
+) -> tuple[str, dict[str, Any], str | None, str, dict[str, Any]]:
+    """Listen to a video file: the same outputs as ``_from_youtube``, made by speech-to-text (see transcribe.py)."""
+    name = source.name
+    srt_path, words_path, language = transcribe.transcribe_to_files(
+        source.ref, session_dir=session_dir, temp_dir=temp_dir, cache_dir=cache_dir, log=log, duration=media.duration
+    )
+    video_info = {"title": readable_title(name), "description": "", "channel": "", "tags": [], "duration": round(media.duration, 1)}
+    if video_info["title"]:
+        log(f"Video: {video_info['title']}")
+    shown = {"kind": "file", "name": name, "duration": round(media.duration, 1), "width": media.width, "height": media.height}
+    return srt_path, video_info, words_path, language, shown
 
 
 def find_highlights_only(
@@ -40,8 +111,23 @@ def find_highlights_only(
     """
     log = log or debug_log
 
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    # CLIPPER: the video can be a link or a file. A file is looked at before anything is created or paid for.
+    source = sources.classify(url)
     output_dir = Path(output_dir)
+    drive_file = None
+    media = None
+    if source.kind == "drive" or source.is_file:
+        transcribe.load_settings()  # if nothing can listen, say so now, before anything is downloaded, read or made
+    if source.kind == "drive":
+        # The video is in Google Drive: bring it here first, then it is a file like any other.
+        path, drive_file = drive.fetch_to_uploads(source.ref, output_dir / "uploads", log)
+        source = sources.Source("file", str(path), drive_file.name)
+        url = str(path)
+    if source.is_file:
+        media = sources.probe(source.ref)
+        sources.require_sound(media)
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     session_dir = output_dir / "sessions" / timestamp
     session_dir.mkdir(parents=True, exist_ok=True)
     temp_dir = session_dir / "_temp"
@@ -49,41 +135,18 @@ def find_highlights_only(
 
     log(f"Session directory: {session_dir}")
 
-    # Step 1: subtitle only
-    log(f"Downloading {subtitle_language.upper()} subtitle (no video)...")
-    srt_path, video_info = download_subtitle_only(
-        url=url,
-        subtitle_language=subtitle_language,
-        temp_dir=temp_dir,
-        cookies_path=cookies_path,
-        log=log,
-    )
-
-    if not srt_path:
-        raise RuntimeError(
-            f"No subtitle available for language: {subtitle_language.upper()}. "
-            "Try another subtitle language or a video that has subtitles."
+    # Step 1: the transcript, from YouTube's own captions or by listening to the file
+    if media is not None:
+        log(f"Video file: {Path(source.ref).name} ({media.describe()})")
+        srt_path, video_info, caption_words_path, subtitle_language, shown_source = _from_file(
+            source, media, session_dir, temp_dir, output_dir / "cache" / "transcripts", log
         )
-
-    if video_info.get("title"):
-        log(f"Video: {video_info['title']}")
-    if video_info.get("channel"):
-        log(f"Channel: {video_info['channel']}")
-    log(f"Subtitle download success: {srt_path}")
-
-    # Step 1b: original-language caption word-timing (for word-by-word captions).
-    # Independent of the highlight subtitle language; skipped silently if the
-    # video has no original auto-caption track.
-    caption_words_path: str | None = None
-    try:
-        caption_words_path = download_caption_words(
-            url=url,
-            temp_dir=session_dir,
-            cookies_path=cookies_path,
-            log=log,
+        if drive_file is not None:
+            shown_source.update({"kind": "drive", "name": drive_file.name, "drive_id": drive_file.id})
+    else:
+        srt_path, video_info, caption_words_path, subtitle_language, shown_source = _from_youtube(
+            url, subtitle_language, session_dir, temp_dir, cookies_path, log
         )
-    except Exception as e:
-        log(f"Caption word-timing unavailable: {str(e)[:200]}")
 
     # Step 2: AI highlights
     transcript = parse_srt(srt_path)
@@ -122,6 +185,9 @@ def find_highlights_only(
         rerank=ai.get("rerank", True),
         # None keeps the plain behaviour; a number turns on the drama check (see drama.py)
         drama_share=ai.get("drama_share"),
+        # CLIPPER: which service the key belongs to, and (Claude only) how hard it thinks
+        provider=ai.get("provider"),
+        effort=ai.get("effort"),
     )
 
     if not highlights:
@@ -147,6 +213,7 @@ def find_highlights_only(
     session_data = {
         "session_dir": str(session_dir),
         "url": url,
+        "source": shown_source,
         "srt_path": srt_path,
         "subtitle_language": subtitle_language,
         "user_direction": (user_direction or "").strip() or None,

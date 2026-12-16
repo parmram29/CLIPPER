@@ -60,6 +60,7 @@ class Trends:
     source: str = "file"  # "file" (you wrote it) or "web" (researched automatically)
     verified: bool | None = None  # web only: True if every item was matched to a returned source
     note: str = ""  # web only: what the research was about, for display
+    video_tags: tuple[str, ...] = ()  # feeds only: tags on the source video itself that no other source is using. Not "trending".
 
 
 def extract_hashtags(text: str) -> list[str]:
@@ -133,6 +134,16 @@ def describe(trends: Trends | None, path: str | Path | None = None) -> str:
             "`clipper trends --refresh` tries the experimental web research."
         )
     age = "today" if trends.age_days < 1 else f"{trends.age_days:.0f} day(s) ago"
+    if trends.source == "feeds":
+        hours = trends.age_days * 24
+        read = "just now" if hours < 1 else f"{hours:.0f} hour(s) ago" if hours < 48 else age
+        line = (
+            f"Using live trends from public feeds, not TikTok's own data ({trends.note}; read {read}; "
+            f"{len(trends.hashtags)} possible tag(s))"
+        )
+        if trends.stale:
+            line += f". STALE: older than {STALE_AFTER_DAYS} days"
+        return line
     if trends.source == "web":
         check = (
             "every item matched a source the search returned"

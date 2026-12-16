@@ -239,10 +239,12 @@ def select_best(candidates: list[dict[str, Any]], num_clips: int) -> list[dict[s
 # ---------------------------------------------------------------------------
 
 
-def excerpt_for(lines: list[Line], start: float, end: float, max_chars: int = EXCERPT_CHARS) -> str:
+def excerpt_for(lines: list[Line], start: float, end: float, max_chars: int = EXCERPT_CHARS, *, keep_end: bool = False) -> str:
+    """The subtitle text between two times, cut to ``max_chars``. A long text keeps its beginning, or
+    with ``keep_end`` its end (the last seconds of a clip, where the payoff is, must not be the part cut)."""
     text = " ".join(line.text for line in lines if line.end >= start and line.start <= end).strip()
     if len(text) > max_chars:
-        text = text[: max_chars - 3].rstrip() + "..."
+        text = "..." + text[-(max_chars - 3) :].lstrip() if keep_end else text[: max_chars - 3].rstrip() + "..."
     return text
 
 
@@ -297,20 +299,28 @@ OPENING (0-3): judge ONLY the "opening" text, the first ten seconds of the clip.
 * 0 set-up, small talk or throat-clearing  * 1 something is brewing
 * 2 the conflict or the shocking line is already there  * 3 it starts mid-explosion
 
+PROMISE (0-2): does the clip keep what its own title and hook promise? Judge it from the title, the hook,
+the "opening", the "closing" (the last ten seconds) and the "excerpt", and ignore how dramatic the clip is.
+* 0 broken: the title or hook promises a reveal, a fight, a result or a line that the text never shows
+* 1 partly: the right subject, but the title or hook says more than the clip delivers, or the payoff is thin
+* 2 kept: the opening already shows what the title and hook say, and the ending pays it off
+The excerpt may be cut short: when it is, rely on the opening and the closing.
+
 CATEGORY: exactly one of: __CATEGORIES__. Use "other" for calm talk.
 
 VIRALITY (1-10): overall pull: how hard it grabs, how shareable it is, whether it ends on its payoff."""
 _JUDGE_FORMAT = (
     '\n\nReturn ONLY a JSON array with one object per candidate: '
-    '[{"id":0,"drama":8,"opening":2,"virality_score":7,"category":"argument","why":"accusation, then a threat"}]. '
-    "Every id must appear exactly once. drama is 0-10, opening is 0-3, virality_score is 1-10, all whole "
+    '[{"id":0,"drama":8,"opening":2,"promise":2,"virality_score":7,"category":"argument","why":"accusation, then a threat"}]. '
+    "Every id must appear exactly once. drama is 0-10, opening is 0-3, promise is 0-2, virality_score is 1-10, all whole "
     "numbers; why is at most 10 words and has no double quotes. No prose and no markdown."
 )
 
 
 def _parse_judgements(value: Any, count: int) -> dict[int, dict[str, Any]]:
-    """Read the drama judge's reply: for each candidate id, whichever of drama, opening, virality_score,
-    category and why are usable. Anything unreadable is left out, and numbers are clamped to their range."""
+    """Read the drama judge's reply: for each candidate id, whichever of drama, opening, promise,
+    virality_score, category and why are usable. Anything unreadable is left out, and numbers are
+    clamped to their range."""
     if isinstance(value, dict):  # e.g. {"scores": [...]}
         value = next((v for v in value.values() if isinstance(v, list)), [])
     judged: dict[int, dict[str, Any]] = {}
@@ -322,7 +332,7 @@ def _parse_judgements(value: Any, count: int) -> dict[int, dict[str, Any]]:
         if not 0 <= idx < count:
             continue
         entry: dict[str, Any] = {}
-        for key, low, high in (("drama", 0, 10), ("opening", 0, 3), ("virality_score", 1, 10)):
+        for key, low, high in (("drama", 0, 10), ("opening", 0, 3), ("promise", 0, 2), ("virality_score", 1, 10)):
             try:
                 entry[key] = max(low, min(high, int(round(float(item[key])))))
             except (KeyError, TypeError, ValueError):
@@ -348,9 +358,10 @@ def rerank_candidates(
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Re-score every candidate in one call. On any failure, keep the existing scores.
 
-    With ``with_drama`` the same call also judges each candidate's drama (0-10) and the strength of
-    its first ten seconds (0-3), and re-labels its category; those land in ``drama_score``,
-    ``opening_score``, ``drama_why`` and ``category`` (the model's first label is kept as
+    With ``with_drama`` the same call also judges each candidate's drama (0-10), the strength of
+    its first ten seconds (0-3) and whether the clip keeps what its title and hook promise (0-2),
+    and re-labels its category; those land in ``drama_score``, ``opening_score``,
+    ``promise_score``, ``drama_why`` and ``category`` (the model's first label is kept as
     ``category_first_pass``).
     """
     log = log or (lambda m: None)
@@ -366,7 +377,13 @@ def rerank_candidates(
         )
         if with_drama:
             opening = excerpt_for(lines, start, start + drama.OPENING_SECONDS, 240)
-            entries.append(head + f"opening: {opening} | excerpt: {excerpt_for(lines, start, end, DRAMA_EXCERPT_CHARS)}")
+            # The excerpt is cut at 900 characters and a clip is longer than that, so the end of it is shown
+            # on its own: without it a payoff in the last seconds could not be seen, and "the clip does not
+            # keep its promise" would be judged on half the clip.
+            closing = excerpt_for(lines, max(start, end - drama.CLOSING_SECONDS), end, 240, keep_end=True)
+            entries.append(
+                head + f"opening: {opening} | excerpt: {excerpt_for(lines, start, end, DRAMA_EXCERPT_CHARS)} | closing: {closing}"
+            )
         else:
             entries.append(head + f"excerpt: {excerpt_for(lines, start, end)}")
 
@@ -381,7 +398,7 @@ def rerank_candidates(
     judgements: dict[int, dict[str, Any]] = {}
     try:
         if with_drama:
-            text, usage = llm.chat(ai, prompt, temperature=0.1, max_tokens=110 * len(candidates) + 100)
+            text, usage = llm.chat(ai, prompt, temperature=0.1, max_tokens=120 * len(candidates) + 100)
             judgements = _parse_judgements(llm.extract_json(text), len(candidates))
             counted = sum(1 for j in judgements.values() if "drama" in j)
         else:
@@ -407,6 +424,8 @@ def rerank_candidates(
                 copy["drama_score"] = judged["drama"]
             if "opening" in judged:
                 copy["opening_score"] = judged["opening"]
+            if "promise" in judged:
+                copy["promise_score"] = judged["promise"]
             if "why" in judged:
                 copy["drama_why"] = judged["why"]
             if "category" in judged:
@@ -416,7 +435,7 @@ def rerank_candidates(
         elif i in scores:
             copy["virality_score"] = scores[i]
         rescored.append(copy)
-    suffix = ", with drama and opening judged" if with_drama else ""
+    suffix = ", with drama, opening and promise judged" if with_drama else ""
     log(f"Re-scored {counted} candidates on one shared scale{suffix}")
     return rescored, usage
 
@@ -443,6 +462,8 @@ def find_highlights_windowed(
     overlap_seconds: float = DEFAULT_OVERLAP_SECONDS,
     rerank: bool = True,
     drama_share: float | None = None,
+    provider: str | None = None,
+    effort: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Drop-in for ``highlight_finder.find_highlights`` that handles long videos.
 
@@ -464,6 +485,8 @@ def find_highlights_windowed(
         output_language=output_language,
         log=log,
         fit_length=length_fitter(transcript),  # built from the whole video, not one window
+        provider=provider,  # None: judged from the key and address (a Claude key goes to Claude)
+        effort=effort,  # Claude only: how hard it thinks
     )
     if drama_on:
         common["keep_all"] = True  # rank every valid candidate instead of cutting at the model's own order
@@ -527,7 +550,7 @@ def find_highlights_windowed(
 
     pool = dedupe(pool)
     lines = parse_lines(transcript)
-    ai = {"api_key": api_key, "base_url": base_url, "model": model}
+    ai = {"api_key": api_key, "base_url": base_url, "model": model, "provider": provider, "effort": effort}
     if drama_on:
         pool, judge_usage = rerank_candidates(pool, lines, ai, log=log, with_drama=True)
         llm.add_usage(usage, judge_usage)
